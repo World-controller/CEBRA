@@ -1,228 +1,164 @@
-from copy import deepcopy
-import hashlib
-import importlib.util
 import json
 from pathlib import Path
-import pickle
 import subprocess
 import sys
+from copy import deepcopy
 
+import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
 import cebra
+from cebra_data import load_rows, occurrences, question_text, subquery, sha256, write_json, retrieval_metrics, budget_only_replay
+from cebra_neural import NeuralCAES, save_checkpoint, load_checkpoint
+from cebra_vectors import save_chunk_store, save_query_cache
 
-caes, controls, baos, metrics = cebra.engines()
-EXAMPLE = ROOT / 'examples/smoke/test.jsonl'
-CONFIG = ROOT / 'configs/hotpotqa.json'
-
-def run(*args, ok=True):
-    p = subprocess.run([sys.executable, str(ROOT/'src/cebra.py'), *map(str,args)], capture_output=True, text=True, cwd=ROOT)
-    if ok:
-        assert p.returncode == 0, p.stderr + p.stdout
-    else:
-        assert p.returncode != 0, p.stdout
-    return p
-
-def rows(path):
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-
-def dumped(path, values):
-    path.write_text(''.join(json.dumps(v)+'\n' for v in values))
-    return path
-
-@pytest.mark.parametrize('command', ['', 'train','calibrate','retain','evaluate'])
-def test_help_without_site_packages(command):
-    p=subprocess.run([sys.executable,'-S',str(ROOT/'src/cebra.py'),*([command] if command else []),'--help'],capture_output=True,text=True)
-    assert p.returncode == 0
-    if not command:
-        assert 'CEBRA' in p.stdout
-
-@pytest.mark.parametrize('dataset', ['hotpotqa','2wiki','musique'])
-def test_frozen_artifacts(dataset):
-    cfg=cebra.read_json(ROOT/f'configs/{dataset}.json')
-    model_path=(ROOT/'configs'/cfg['model']).resolve()
-    metadata=cebra.read_json(cebra.model_metadata_path(model_path))
-    model,names=cebra.load_checked_model(model_path,metadata,caes)
-    assert names==caes.FEATURE_NAMES
-    assert cebra.sha256(model_path)==cfg['model_sha256']
-    assert model.named_steps['model'].C==1
-    assert cfg['operating_point']['min_keep_per_iter']==0
-
-@pytest.mark.parametrize('smoke', [True,False])
-def test_retain_exact_parity_and_input_unchanged(tmp_path,smoke):
-    original=EXAMPLE.read_bytes()
-    output=tmp_path/'out.jsonl'
-    run('retain','--config',CONFIG,'--fpath',EXAMPLE,'--output',output,*(['--smoke-example'] if smoke else []))
-    cfg=cebra.read_json(CONFIG); mp=(CONFIG.parent/cfg['model']).resolve()
-    model,names=caes.load_model(str(mp)); nlp=cebra.load_nlp(smoke)
-    source=rows(EXAMPLE); before=deepcopy(source)
-    expected=[caes.replay_sample_calibrated(deepcopy(row),nlp=nlp,model=model,feature_names=names,threshold=.7,min_keep_per_iter=0,debug_features=False) for row in source]
-    assert rows(output)==expected
-    assert source==before and EXAMPLE.read_bytes()==original
-    meta=cebra.read_json(Path(str(output)+'.meta.json'))
-    assert meta['synthetic_smoke_example'] is True
-    assert meta['regex_smoke_mode']==smoke
+ROOT=Path(__file__).resolve().parents[1]
 
 
-def test_metrics_exact_legacy_parity(tmp_path):
-    output=tmp_path/'retained.jsonl'
-    run('retain','--config',CONFIG,'--fpath',EXAMPLE,'--output',output,'--smoke-example')
-    new=tmp_path/'new.json'; old=tmp_path/'old.json'
-    run('evaluate','--fpath',output,'--output',new)
-    subprocess.run([sys.executable,str(ROOT/'src/evaluation/cmrg_retrieve_metrics.py'),'--fpath',str(output),'--output',str(old)],check=True,capture_output=True)
-    assert cebra.read_json(new)==cebra.read_json(old)
-    assert cebra.read_json(new)['empty_final_context_count']==1
+def cli(args,check=True):
+    result=subprocess.run([sys.executable,str(ROOT/'src/cebra.py'),*map(str,args)],cwd=ROOT,capture_output=True,text=True)
+    if check:assert result.returncode==0,result.stdout+result.stderr
+    return result
 
 
-def test_all_four_commands_and_calibration_parity(tmp_path):
-    model=tmp_path/'custom.pkl'; lock=tmp_path/'lock.json'
-    run('train','--fpath',ROOT/'examples/smoke/train.jsonl','--output',model,'--smoke-example')
-    run('calibrate','--model',model,'--fpath',ROOT/'examples/smoke/calibration.jsonl','--split-manifest',ROOT/'examples/smoke/calibration.manifest.json','--output',lock,'--smoke-example')
-    result=cebra.read_json(lock)
-    baseline=rows(ROOT/'examples/smoke/calibration.jsonl')
-    budget=tmp_path/'budget.jsonl'
-    dumped(budget,[controls.budget_only_replay(deepcopy(r),3) for r in baseline])
-    m,names=caes.load_model(str(model))
-    expected=baos.sweep_for_budget_match(ROOT/'examples/smoke/calibration.jsonl',budget,nlp=None,model=m,feature_names=names,thresholds=[i/10 for i in range(1,10)],min_keep_values=[0,1],max_recall_drop=.01,sweep_limit=3)
-    assert result['selected']==expected['selected']
-    assert result['candidates']==expected['candidates']
-    assert len(result['candidates'])==18 and result['test_data_used_for_selection'] is False
-    retained=tmp_path/'retained.jsonl'
-    run('retain','--model',model,'--lock',lock,'--fpath',EXAMPLE,'--output',retained,'--smoke-example')
-    run('evaluate','--fpath',retained,'--output',tmp_path/'metrics.json')
-    overlap=run('retain','--model',model,'--lock',lock,'--fpath',ROOT/'examples/smoke/calibration.jsonl','--output',tmp_path/'bad.jsonl','--smoke-example',ok=False)
-    assert 'overlaps calibration' in overlap.stderr
-    formal=run('retain','--model',model,'--lock',lock,'--fpath',EXAMPLE,'--output',tmp_path/'bad2.jsonl',ok=False)
-    assert 'smoke-trained' in formal.stderr
+@pytest.mark.parametrize('command',['','train','calibrate','retain','evaluate','encode-chunks','encode-queries'])
+def test_public_help(command):
+    result=cli(([command] if command else [])+['--help'])
+    assert 'CEBRA' in result.stdout or 'usage:' in result.stdout
 
 
-def candidate(t,k,r=.8,e=0,minimum=0):
-    return {'threshold':t,'min_keep_per_iter':minimum,'metrics':{'final_context_k':k,'recall':r,'empty_final_context_count':e}}
-
-@pytest.mark.parametrize('candidates',[
-    [candidate(.2,3),candidate(.1,3)],
-    [candidate(.1,4,.8,2),candidate(.2,3,.8,1)],
-    [candidate(.1,4,.1,2),candidate(.2,3,.2,1,1)],
-    [candidate(.1,4,.8,0,1),candidate(.2,3,.8,1,0)],
-])
-def test_baos_tie_and_fallback_unchanged(candidates):
-    budget={'final_context_k':3,'recall':.8,'empty_final_context_count':0}
-    original=baos.choose_candidate(candidates,budget_metrics=budget,max_recall_drop=.01)
-    assert original==baos.choose_candidate(list(reversed(candidates)),budget_metrics=budget,max_recall_drop=.01)
-    assert isinstance(original['relaxed_empty_gate'],bool)
-    assert cebra.engines()[2].choose_candidate is baos.choose_candidate
-
-
-def test_terminates_duplicates_and_gold_independence(tmp_path):
-    source=rows(EXAMPLE)
-    for row in source:row['oracle']=['deliberately-not-the-gold']
-    altered=dumped(tmp_path/'gold-changed.jsonl',source)
-    a=tmp_path/'a.jsonl';b=tmp_path/'b.jsonl'
-    for inp,out in [(EXAMPLE,a),(altered,b)]:run('retain','--config',CONFIG,'--fpath',inp,'--output',out,'--smoke-example')
-    for left,right in zip(rows(a),rows(b)):
-        for k in [key for key in left if key.isdigit()]:
-            assert left[k]==right[k]
-            assert all(not d['keep_for_qa'] for d in left[k]['docs'] if d['label']=='<TERMINATE>')
-        chunks,_,_=caes.extract_final_chunks(left)
-        assert len({d['id'] for d in chunks})==len(chunks)
+@pytest.fixture
+def assets(tmp_path):
+    rows=[row for split in ['train','calibration','test'] for row in load_rows(ROOT/f'examples/smoke/{split}.jsonl')]
+    ids=list(dict.fromkeys(doc['id'] for row in rows for _,_,doc in occurrences(row)))
+    texts=list(dict.fromkeys(t for row in rows for t in [question_text(row),*[subquery(row,k) for k,_,_ in occurrences(row)]]))
+    rng=np.random.default_rng(123)
+    def v(n):
+        x=rng.normal(size=(n,768)).astype(np.float32)
+        return x/np.linalg.norm(x,axis=1,keepdims=True)
+    save_chunk_store(tmp_path/'vectors',ids,v(len(ids)),synthetic=True)
+    save_query_cache(tmp_path/'queries',texts,v(len(texts)),synthetic=True)
+    save_checkpoint(tmp_path/'model.pt',NeuralCAES())
+    common=['--vectors',str(tmp_path/'vectors'),'--query-cache',str(tmp_path/'queries')]
+    return tmp_path,common
 
 
-def test_stale_annotations_removed_on_copy(tmp_path):
-    source=rows(EXAMPLE)
-    for row in source:
-        for chunk in baos.iter_docs(row):chunk.update(keep_for_qa=True,retention_score=123,cmrg_features={'bogus':1})
-    before=deepcopy(source); cleaned=cebra.clean_rows(source,baos)
-    assert source==before
-    assert all(not set(chunk)&baos.REPLAY_FIELDS for row in cleaned for chunk in baos.iter_docs(row))
-
-@pytest.mark.parametrize('bad', ['wrong-hash','wrong-split','wrong-ids','wrong-count'])
-def test_calibration_manifest_rejected(tmp_path,bad):
-    manifest=cebra.read_json(ROOT/'examples/smoke/calibration.manifest.json')
-    field={'wrong-hash':'sha256','wrong-split':'split','wrong-ids':'question_ids','wrong-count':'samples'}[bad]
-    manifest[field]='incorrect';p=tmp_path/'manifest.json';cebra.write_json(p,manifest)
-    out=tmp_path/'out.json'
-    run('calibrate','--config',CONFIG,'--fpath',ROOT/'examples/smoke/calibration.jsonl','--split-manifest',p,'--output',out,'--smoke-example',ok=False)
-    assert not out.exists()
-
-
-def test_missing_nlp_fails_without_fallback(monkeypatch):
-    import spacy
-    def missing(_):raise OSError('missing')
-    monkeypatch.setattr(spacy,'load',missing)
-    with pytest.raises(ValueError,match='no fallback'):cebra.load_nlp(False)
-    assert cebra.load_nlp(True) is None
-
-
-def test_wrong_nlp_version_rejected(monkeypatch):
-    import spacy
-    monkeypatch.setattr(spacy,'__version__','0.0.0')
-    with pytest.raises(ValueError,match='requires spaCy'):cebra.load_nlp(False)
+def test_cli_cpu_end_to_end_round_train_calibrate_retain_evaluate(assets):
+    tmp,common=assets
+    cebra.main(['train','--fpath',str(ROOT/'examples/smoke/train.jsonl'),'--output',str(tmp/'training'),
+                '--epochs','1','--batch-size','4',*common])
+    model=['--model',str(tmp/'training/best.pt')]
+    cebra.main(['calibrate','--fpath',str(ROOT/'examples/smoke/calibration.jsonl'),
+                '--split-manifest',str(ROOT/'examples/smoke/calibration.manifest.json'),
+                '--output',str(tmp/'lock.json'),*model,*common])
+    lock=json.loads((tmp/'lock.json').read_text())
+    assert len(lock['candidates'])==103 and lock['synthetic_vectors']
+    assert lock['selected']['min_keep_per_iter']==0
+    cebra.main(['retain','--fpath',str(ROOT/'examples/smoke/test.jsonl'),
+                '--lock',str(tmp/'lock.json'),'--output',str(tmp/'retained.jsonl'),*model,*common])
+    cebra.main(['evaluate','--fpath',str(tmp/'retained.jsonl'),'--output',str(tmp/'metrics_smoke.json')])
+    metrics=json.loads((tmp/'metrics_smoke.json').read_text())
+    assert metrics['samples']==len(load_rows(ROOT/'examples/smoke/test.jsonl'))
+    assert 0<=metrics['recall']<=1
+    assert metrics['duplicate_ratio']==0
+    original=load_rows(ROOT/'examples/smoke/test.jsonl'); replay=load_rows(tmp/'retained.jsonl')
+    for a,b in zip(original,replay):
+        assert [(t,j,d['id']) for t,j,d in occurrences(a)]==[(t,j,d['id']) for t,j,d in occurrences(b)]
+    before=(tmp/'retained.jsonl').read_bytes()
+    with pytest.raises(SystemExit):
+        cebra.main(['retain','--fpath',str(ROOT/'examples/smoke/test.jsonl'),
+                    '--lock',str(tmp/'lock.json'),'--output',str(tmp/'retained.jsonl'),*model,*common])
+    assert (tmp/'retained.jsonl').read_bytes()==before
 
 
-def test_model_hash_and_feature_mismatch(tmp_path):
-    path=ROOT/'models/caes-2wiki-train.pkl';meta=cebra.read_json(cebra.model_metadata_path(path))
-    wrong=dict(meta,model_sha256='0'*64)
-    with pytest.raises(ValueError,match='SHA-256'):cebra.load_checked_model(path,wrong,caes)
-    a=pickle.loads(path.read_bytes());a['feature_names']=list(reversed(a['feature_names']))
-    p=tmp_path/'bad.pkl';p.write_bytes(pickle.dumps(a));meta['model_sha256']=cebra.sha256(p)
-    with pytest.raises(SystemExit,match='Feature mismatch'):cebra.load_checked_model(p,meta,caes)
-
-@pytest.mark.parametrize('case',['unmarked','empty-file','five-rounds','gap','bad-label','missing-id'])
-def test_input_boundaries(tmp_path,case):
-    data=rows(EXAMPLE)
-    if case=='unmarked':data[0].pop('_cebra_example')
-    if case=='empty-file':data=[]
-    if case=='five-rounds':data[0].update({str(i):{'docs':[]} for i in range(2,5)})
-    if case=='gap':data[0]['3']=data[0].pop('1')
-    if case=='bad-label':data[0]['0']['docs'][0]['label']='unknown'
-    if case=='missing-id':data[0]['0']['docs'][0].pop('id')
-    p=dumped(tmp_path/'input.jsonl',data)
-    with pytest.raises(ValueError):cebra.load_rows(p,smoke=True)
+@pytest.mark.parametrize('dataset,threshold',[('hotpotqa',.0005),('2wiki',.001),('musique',.001)])
+def test_bundled_neural_config_and_real_weights(dataset,threshold):
+    config=json.loads((ROOT/f'configs/{dataset}.json').read_text())
+    path=ROOT/'configs'/config['model']
+    assert config['model_sha256']==sha256(path)
+    model,checkpoint=load_checkpoint(path)
+    assert checkpoint['model_config']['uniform_weights']
+    assert checkpoint['model_config']['input_dim']==5378
+    assert config['operating_point']=={'threshold':threshold,'tier':'F_strict'}
+    assert config['calibration_metrics']['duplicate_ratio']==0
+    assert checkpoint['training']['orth_lambda']==(0. if dataset=='hotpotqa' else .02)
 
 
-def test_no_overwrite(tmp_path):
-    p=tmp_path/'data';p.write_text('unchanged')
-    with pytest.raises(ValueError):cebra.new_output(p,[p])
-    with pytest.raises(ValueError):cebra.new_output(p,[])
-    assert p.read_text()=='unchanged'
+@pytest.mark.parametrize('case',['wrong-split','wrong-ids','wrong-count','overlap','wrong-hash'])
+def test_calibration_manifest_gate_before_scoring(tmp_path,case):
+    from types import SimpleNamespace
+    rows=[{'id':'cal','query':'q','oracle':['a'],'0':{'docs':[{'id':'a'}]}}]
+    f=tmp_path/'calibration.jsonl';f.write_text(json.dumps(rows[0])+'\n')
+    m={'split':'calibration','sha256':sha256(f),'question_ids':['cal'],'samples':1}
+    metadata={'train_ids':[],'val_ids':[]}
+    if case=='wrong-split':m['split']='evaluation'
+    if case=='wrong-ids':m['question_ids']=['other']
+    if case=='wrong-count':m['samples']=2
+    if case=='overlap':metadata['val_ids']=['cal']
+    if case=='wrong-hash':m['sha256']='bad'
+    path=tmp_path/'manifest.json';write_json(path,m)
+    with pytest.raises(ValueError):cebra.check_calibration_manifest(SimpleNamespace(fpath=f,split_manifest=path),rows,metadata)
 
 
-def test_nlp_override_restored_after_exception():
-    before=caes.load_nlp
-    with pytest.raises(RuntimeError):
-        with cebra.nlp_override(caes,None):raise RuntimeError('test')
-    assert caes.load_nlp is before
+@pytest.mark.parametrize('case',['empty-file','five-rounds','gap','bad-label','missing-id','bad-query'])
+def test_bad_trajectory_inputs(tmp_path,case):
+    row={'id':'q','query':'q','oracle':['a'],'0':{'docs':[{'id':'a'}]}}
+    if case=='five-rounds':row.update({str(i):{'docs':[]} for i in range(5)})
+    if case=='gap':row['2']={'docs':[]}
+    if case=='bad-label':row['0']['docs'][0]['label']='unknown'
+    if case=='missing-id':del row['0']['docs'][0]['id']
+    if case=='bad-query':row['query']=[]
+    f=tmp_path/'rows.jsonl';f.write_text('' if case=='empty-file' else json.dumps(row))
+    with pytest.raises(ValueError):load_rows(f)
 
 
-def test_train_exact_legacy_parameter_parity(tmp_path):
-    import argparse
-    import numpy as np
-    path=ROOT/'examples/smoke/train.jsonl'
-    new=tmp_path/'new.pkl';old=tmp_path/'old.pkl'
-    run('train','--fpath',path,'--output',new,'--smoke-example')
-    args=argparse.Namespace(fpath=str(path),output=str(old),summary_output=None,train_offset=0,train_limit=4,max_iter=1000,seed=42,drop_features='')
-    with cebra.nlp_override(caes,None):
-        caes.train_model(args)
-    a=pickle.loads(new.read_bytes());b=pickle.loads(old.read_bytes())
-    assert a['summary']==b['summary']
-    for step,attributes in [('model',['coef_','intercept_']),('scaler',['mean_','scale_'])]:
-        for attribute in attributes:
-            np.testing.assert_array_equal(getattr(a['pipeline'].named_steps[step],attribute),getattr(b['pipeline'].named_steps[step],attribute))
+def test_neural_mode_has_no_nlp_or_sklearn_dependencies():
+    result=subprocess.run([sys.executable,'-c',
+        "import sys;sys.path.insert(0,'src'); import cebra,cebra_neural,cebra_training,cebra_baos; "
+        "assert not any(x in sys.modules for x in ['sklearn','spacy','evaluation.cmrg_calibrated'])"],
+        cwd=ROOT,capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
 
 
-def test_calibration_rejects_training_overlap_before_scoring(tmp_path):
-    from argparse import Namespace
-    path=ROOT/'examples/smoke/calibration.jsonl'
-    args=Namespace(fpath=path,split_manifest=ROOT/'examples/smoke/calibration.manifest.json')
-    with pytest.raises(ValueError,match='overlaps'):
-        cebra.check_calibration_manifest(args,rows(path),{'training_ids':['synthetic-11']})
+def test_metric_empty_questions_compound_ids_and_raw_duplicates():
+    rows=[{'query':'a','oracle':['g1','g2'],'0':{'docs':[{'id':'g1//g2','text':'three word body','keep_for_qa':True}]},
+            '1':{'docs':[{'id':'g1//g2','keep_for_qa':True}]}},
+          {'query':'empty','oracle':['g1'],'0':{'docs':[]}}]
+    m=retrieval_metrics(rows)
+    assert m=={'samples':2,'recall':.5,'full_cov':.5,'final_context_k':.5,'raw_kept_count':1.,
+               'words':1.5,'duplicate_ratio':.5,'empty_final_context_count':1}
 
 
-def test_evaluation_requires_gold(tmp_path):
-    data=rows(EXAMPLE)
-    for row in data:row.pop('oracle')
-    path=dumped(tmp_path/'no-gold.jsonl',data)
-    result=run('evaluate','--fpath',path,'--output',tmp_path/'metrics.json',ok=False)
-    assert 'requires oracle' in result.stderr
+def test_argument_defaults_and_stable_mode():
+    args=cebra.parser().parse_args(['train','--fpath','training.jsonl','--output','new','--vectors','vectors'])
+    assert (args.epochs,args.seed,args.batch_size,args.oracle_update,args.orth_lambda)==(20,42,32,'round',0.)
+    args=cebra.parser().parse_args(['train','--fpath','training.jsonl','--output','new','--vectors','vectors',
+                                   '--oracle-update','sequential','--orth-lambda','0.02'])
+    assert args.oracle_update=='sequential' and args.orth_lambda==.02
+
+
+@pytest.mark.parametrize('source',['chunks','queries','checkpoint','lock'])
+def test_synthetic_provenance_is_union_of_all_assets(tmp_path,source):
+    from types import SimpleNamespace
+    f=tmp_path/'rows.jsonl'; f.write_text('{}\n')
+    vector_dir,query_dir=tmp_path/'vectors',tmp_path/'queries'
+    write_json(vector_dir/'metadata.json',{'synthetic_vectors':source=='chunks'})
+    write_json(query_dir/'READY.json',{'synthetic_vectors':source=='queries'})
+    args=SimpleNamespace(fpath=f,command='retain',vectors=vector_dir,query_cache=query_dir)
+    metadata={'synthetic_vectors':source=='checkpoint'}
+    lock={'synthetic_vectors':source=='lock'}
+    assert cebra.provenance(args,metadata=metadata,lock=lock)['synthetic_vectors']
+
+
+def test_evaluate_preserves_synthetic_input_marker(tmp_path):
+    f=tmp_path/'retained.jsonl'
+    f.write_text(json.dumps({'query':'q','oracle':['a'],'0':{'docs':[]}})+'\n')
+    write_json(Path(str(f)+'.meta.json'),{'synthetic_vectors':True})
+    cebra.main(['evaluate','--fpath',str(f),'--output',str(tmp_path/'metrics_smoke.json')])
+    assert json.loads((tmp_path/'metrics_smoke.json').read_text())['synthetic_vectors'] is True
+
+
+def test_arbitrary_encoder_path_override_not_allowed():
+    with pytest.raises(SystemExit):
+        cebra.parser().parse_args(['encode-queries','--fpath','rows.jsonl','--output','out',
+                                   '--encoder-path','some-other-768-model'])

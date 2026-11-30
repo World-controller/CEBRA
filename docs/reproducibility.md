@@ -1,89 +1,74 @@
-# Reproducibility guide
+# Reproducibility: pure-vector neural CAES
 
-## What this release provides
+## Encoding contract
 
-This release provides executable CAES/BAOS code, two frozen scorers, three operating-point configurations, and a synthetic end-to-end CPU check. It does not distribute complete historical retrieval trajectories, corpus embeddings, large reader weights, or all table-level experiment outputs. A runnable smoke check is not equivalent to reproducing the paper's results.
+- Encoder: `BAAI/bge-base-en-v1.5`, pinned revision `a5beb1e3e68b9ab74eb54cfd186867f64f240e1a`.
+- CLS pooling, FP32 L2 normalization, maximum length 512, evaluation mode, `requires_grad=False` throughout.
+- Query and every round subquery: prepend **exactly** `Represent this sentence for searching relevant passages: ` (including the trailing space).
+- Chunk: `title + "\n" + text`; with an empty title use text alone, **without** the query prefix.
+- Chunks are stored as an FP16 `vectors.npy` and opaque-ID `ids.json` bijection; lookup promotes to FP32 without a second normalization step.
+- Query/subquery vectors are stored as FP32. Missing IDs or cache texts fail explicitly; scoring never silently rebuilds a vector library.
+- Metadata validates encoder identity, revision, dimension and prefix. Existing BGE-base v2 stores and Phase P v2 query caches are accepted read-only. Small-model or mismatched-prefix caches are rejected.
 
-Use Python 3.11 and `requirements-nlp.txt` for the tested CPU release profile: NumPy 1.26.4, scikit-learn 1.9.0, spaCy 3.7.5 and `en_core_web_sm` 3.7.0. This is the explicit release runtime profile, not a claim that every historical experiment ran in this environment. Exact historical comparisons also require the original trajectory, NLP preprocessing, split and scorer bindings.
-
-Normal runs reject a missing/different spaCy pipeline instead of silently substituting regex features. The smoke flag is accepted only when **every** input row is explicitly marked `"_cebra_example": "synthetic-smoke"`. Do not mark real benchmark data this way.
-
-## Frozen inference
-
-```bash
-python src/cebra.py retain \
-  --config configs/hotpotqa.json \
-  --fpath data/hotpotqa/test.jsonl \
-  --output outputs/hotpotqa-retained.jsonl
-
-python src/cebra.py evaluate \
-  --fpath outputs/hotpotqa-retained.jsonl \
-  --output outputs/hotpotqa-retention-metrics.json
-```
-
-Use `configs/2wiki.json` or `configs/musique.json` for their respective frozen settings. These commands need real input files prepared separately; the paths above describe user-supplied files, not bundled downloads. Model paths inside a config resolve relative to that config.
-
-The wrapper preserves original round order, labels, query-update flags and serialized retention fields. It removes stale replay annotations from a fresh copy before scoring. It does not use supporting-document IDs to select evidence at inference. The final reader context is deduplicated using the existing extraction logic; raw retained candidates and unique context size are different quantities.
-
-## Training a new scorer (optional)
+Explicit preparation, if no compatible cache exists:
 
 ```bash
-python src/cebra.py train \
-  --fpath data/custom/train.jsonl \
-  --output outputs/custom-caes.pkl
+python src/cebra.py encode-chunks --fpath data/corpus.jsonl \
+  --output data/vectors --dataset custom --encoder-device cuda
+python src/cebra.py encode-queries --fpath data/train.jsonl \
+  --output data/train-query-cache --encoder-device cuda
+python src/cebra.py encode-queries --fpath data/calibration.jsonl \
+  --output data/calibration-query-cache --encoder-device cuda
 ```
 
-This calls the existing nine-feature implementation with Z-score standardization, class-balanced logistic regression, `C=1`, seed 42 and `max_iter=1000`. The command uses all supplied training rows and writes a `.meta.json` sidecar. Train, calibration and test files must be separate. **The bundled formal scorers must not be overwritten or retrained for frozen-result reproduction.**
+These commands may download the pinned encoder from its official model host. Use `--local-files-only` to disallow downloads and configure the standard `HF_HOME`/`HF_HUB_CACHE` for an already cached pinned snapshot. Arbitrary local model-path overrides are deliberately not accepted: matching hidden size alone does not identify BGE-base. Encoding is unsupervised, but each command only reads the input explicitly named. No command searches for evaluation files. A caller can pass a query cache or use the frozen encoder online; chunk lookup is always offline.
 
-Only load trusted pickle artifacts: deserializing a pickle can execute code. Hash matching detects changes but does not establish trust in a third-party model.
+## Training contract
 
-## Calibration and locking
+`train` reads only the supplied training file. The question IDs are sorted, shuffled with `random.Random(42)`, and the first `ceil(0.1*N)` are internal validation; all occurrences of a question stay together. Thus 14,576 questions split into 13,118/1,458 and 4,811 into 4,329/482. Duplicate/missing question IDs are errors.
 
-Prepare a manifest for the calibration-only JSONL:
+For oracle evidence `G`, `Gamma(c) = split(c.id, "//") ∩ G` and `Cov(S)` is the fraction of covered gold IDs. The continuous target is `Cov(S ∪ {c}) - Cov(S)`; it is not a binary target. Compound IDs remain **opaque** in the vector index.
 
-```json
-{
-  "dataset": "custom",
-  "split": "calibration",
-  "samples": 2,
-  "sha256": "<SHA-256 of calibration.jsonl>",
-  "question_ids": ["calibration-question-1", "calibration-question-2"]
-}
-```
+Default training uses unweighted MSE over all valid candidate occurrences in each batch, including upstream TERMINATE candidates. All targets and predicted states in a round use its Oracle entry snapshot. At round end, candidates are visited in the fixed original order and only true positive marginal contributors enter the Oracle state. No labels, info, ranks, fitted scalers or lexical features enter the MLP.
 
-The ordered IDs and count must match the input. Obtain the checksum with `shasum -a 256 data/custom/calibration.jsonl`. Keep test examples in another file: the calibration command does not accept a test file or use a combined calibration/test prefix. The manifest is a declaration of the split, not proof of independent dataset construction. Training-ID overlap is rejected when recorded by the custom model; historical transfer scorers do not embed their complete training-ID lists.
+The optional `--oracle-update sequential --orth-lambda 0.02` recipe recomputes each candidate target after previous Oracle positives, immediately taking the max with a positive's current representation. The state is **not detached**. The extra loss is `lambda * mean(cos(p_a,p_b))` over within-question sequential-positive occurrence pairs whose nonempty gold sets are disjoint. Same-fact aliases and overlapping gold sets are not repelled. A batch with no pairs contributes differentiable zero.
+
+Validation always uses the **round-entry** MSE, even for sequential training; the minimum `val_mse` uniquely selects `best.pt` (earlier epoch wins exact ties). This matches the locked cross-dataset model, not the later experimental round-orth/val-total variants. Defaults run all 20 epochs (`--patience 0`); optional patience also watches only `val_mse`. Logs contain train/val MSE, positive-gain MAE, mean question-level gold-pair cosine, disjoint-pair validation cosine, and uniform-weight entropy. No gold-pair case is represented by JSON null for the gold-cosine diagnostic, not NaN.
+
+`summary.json` includes best epoch and `checkpoint_reload_max_abs_error`, checked against every saved validation prediction. The checkpoint contains the fixed architecture/encoding contract, not an externally supplied weight-temperature or feature-mode switch.
+
+## Calibrate on a disjoint split
+
+Create a manifest with `dataset`, `split: "calibration"`, `samples`, SHA-256 of the exact calibration JSONL bytes, and the ordered `question_ids` list. The supplied synthetic manifest illustrates the schema. Both training and internal-validation IDs are checked for overlap.
 
 ```bash
-python src/cebra.py calibrate \
-  --model outputs/custom-caes.pkl \
-  --fpath data/custom/calibration.jsonl \
-  --split-manifest data/custom/calibration.manifest.json \
-  --output outputs/custom-baos.json
-
-python src/cebra.py retain \
-  --model outputs/custom-caes.pkl \
-  --lock outputs/custom-baos.json \
-  --fpath data/custom/test.jsonl \
-  --output outputs/custom-retained.jsonl
+python src/cebra.py calibrate --model outputs/default-training/best.pt \
+  --vectors data/vectors --query-cache data/calibration-query-cache \
+  --fpath data/calibration.jsonl --split-manifest data/calibration.manifest.json \
+  --output outputs/calibration-lock.json
 ```
 
-Calibration calls the existing `run_four_configs.sweep_for_budget_match` / `choose_candidate` functions, **not** the early generic `cmrg_calibrated sweep` command. It uses thresholds 0.1 through 0.9, minimum-per-round values 0 and 1, recall tolerance 0.01, and the budget-only reference cap 3 by default. `K_ref` is the measured mean unique context size of that reference, not a hard CEBRA cap.
+The only search space is the fixed 103-threshold set in Section 4.4. Budget-only B=3 supplies `K_ref/R_ref/E_ref` on exactly the same questions. Selection uses `F_strict → F_recall → H` and `(|K-K_ref|, -Recall, Empty, threshold)`. Since every point uses the same N questions, budget-distance ties are computed from integer total unique-chunk counts, avoiding binary-float asymmetry in otherwise equal distances. Recall equality uses a fixed absolute `1e-12` numerical guard for fractional macro-mean rounding; `delta` remains exactly `.01`, not a tunable value. There is no search over minimum retention or a base/safe branch. Zero-valued `min_keep_per_iter` in output is compatibility metadata only; nonzero historical locks are rejected.
 
-Selection retains the original priority: consider `min_keep=0` first, using recall and empty-context gates; if necessary, use the recorded relaxed-empty path, then the full candidate pool and existing fallback. Candidates are ordered by distance to `K_ref`, higher recall, fewer empty contexts, lower threshold and lower minimum. The result preserves `relaxed_empty_gate` and all candidate metrics. A selected fallback is **not** silently relabeled as satisfying every gate. Check the curve before using it in a new study. Model hash, NLP profile, input/manifest hashes and calibration IDs are stored in the lock; retention checks them and rejects overlap with those calibration IDs.
+Every threshold replays the full sequential **round** process: changing a threshold can change later states and scores. Only the state-independent occurrence representations are cached across thresholds; decisions or residual scores are never reused across operating points.
 
-## Testing all four commands without benchmark data
+## Locked inference and metrics
 
-Append `--smoke-example` to `train`, `calibrate`, and `retain`, and use the three disjoint files in `examples/smoke/`:
+Prepare a compatible query cache for the explicitly chosen evaluation split (or use the frozen online encoder). Then:
 
 ```bash
-python src/cebra.py train --fpath examples/smoke/train.jsonl --output outputs/example-model.pkl --smoke-example
-python src/cebra.py calibrate --model outputs/example-model.pkl --fpath examples/smoke/calibration.jsonl --split-manifest examples/smoke/calibration.manifest.json --output outputs/example-lock.json --smoke-example
-python src/cebra.py retain --model outputs/example-model.pkl --lock outputs/example-lock.json --fpath examples/smoke/test.jsonl --output outputs/example-retained.jsonl --smoke-example
-python src/cebra.py evaluate --fpath outputs/example-retained.jsonl --output outputs/example-metrics.json
+python src/cebra.py retain --model outputs/default-training/best.pt \
+  --lock outputs/calibration-lock.json --vectors data/vectors \
+  --query-cache data/evaluation-query-cache --fpath data/evaluation.jsonl \
+  --output outputs/retained.jsonl
+python src/cebra.py evaluate --fpath outputs/retained.jsonl \
+  --output outputs/retrieval-metrics.json
 ```
 
-This trains a disposable example scorer, never a replacement for a paper scorer. Synthetic scores have no scientific interpretation. Outputs are created at new paths only; input files and existing artifacts are not overwritten.
+Alternatively use `--config configs/hotpotqa.json` (or `2wiki.json`, `musique.json`) instead of `--model/--lock` for the bundled, Cal-locked neural checkpoints. These configurations are dataset-specific; do not assume transfer to different trajectories or splits.
 
-## Evaluation coverage
+Recall averages per-question gold evidence coverage, including empty contexts. Full-Cov counts questions with nonempty gold and complete coverage. K is the number of distinct retained chunk IDs, Words counts whitespace-separated retained passage-body words, Empty is a count, and Dup-Rate is `(raw keeps - unique keeps) / raw keeps` across the dataset. Metrics do not reweight questions by gold-set size. No Answer-in-Context or reader scores are inferred from retrieval metrics.
 
-`evaluate` delegates the existing retention metric report unchanged: supporting-evidence recall (fraction), mean unique chunks (`final_context_k`), raw kept candidates, duplicate ratio, empty-context counts, recall per chunk and schema coverage. It supports composite document IDs separated by `//`. It does not generate answers, judge correctness, compute EM/F1, measure latency or reproduce every paper-table column. See the advanced guide for separate stages.
+## Verification boundary
+
+`python -m pytest -q` exercises synthetic inputs, encoder freezing/pooling via mocks, training objectives, mathematical properties, BAOS tiers/ties, bundled weight contracts, and the complete CLI. It does not download BGE or reproduce full GPU/reader results. Checkpoint conversion copies coverage tensors and validates elementwise equality; it is not retraining. Existing frozen experiments, manifests and upstream reference modules are not rewritten by this migration.

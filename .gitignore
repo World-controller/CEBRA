@@ -214,3 +214,8 @@ outputs/
 !models/*.pkl.meta.json
 !examples/smoke/*.json
 !examples/smoke/*.jsonl
+
+# Current neural public metadata
+!models/*.pt.meta.json
+# Local implementation ledger (not an anonymous code artifact)
+implement-stage/

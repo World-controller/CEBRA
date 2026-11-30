@@ -1,29 +1,29 @@
 # Advanced data, retrieval and reader setup
 
-CEBRA's primary interface operates on fixed retrieval trajectories. Large upstream models and reader services are separate from the CPU quick start.
+The public `src/cebra.py` path is pure-vector neural CAES with three-tier threshold-only BAOS. The retained historical evaluation scripts and upstream retriever have separate dependencies; they are not selected automatically by that CLI.
 
-## Dataset preparation
+## Dataset bindings
 
-Obtain HotpotQA, 2WikiMultiHopQA and MuSiQue from their official sources linked in the README. Follow their licenses. Prepare corpora, training/calibration/test IDs and supporting-document annotations separately. The frozen evaluation configurations correspond to 1,000 calibration questions per dataset and test sizes 5,311 / 950 / 252. Public benchmark splits alone do not reconstruct those historical subsets or trajectories; this release does not claim to bundle them.
+The HotpotQA scorer uses 14,576 2WikiMultiHopQA training trajectories, with a 90/10 question-level internal split. The shared 2WikiMultiHopQA/MuSiQue transfer scorer uses 4,811 HotpotQA validation-derived training trajectories with the sequential+orth recipe and its own internal 90/10 split. The latter is not described as the official HotpotQA train split.
 
-The transfer scorer used for 2WikiMultiHopQA and MuSiQue was trained on 4,811 HotpotQA validation-derived frozen trajectories, not the official training split. The HotpotQA scorer uses 14,576 2WikiMultiHopQA training questions. Preserve these bindings for comparisons.
+The experiment protocol uses 1,000 calibration questions per dataset. HotpotQA additionally uses 1,000 development questions; final evaluation sizes are 5,311 / 950 / 252. Standard dataset downloads alone do not recreate those frozen subsets, trajectories or vector ID mappings. Obtain them separately under the source datasets' terms; they are not redistributed in this anonymous code package.
 
 ## Optional upstream retrieval
 
-The retained compatibility implementation uses Contriever-MSMARCO for retrieval and DeBERTa-v3-large for labeling/filtering. For baseline provenance and citation see [third-party acknowledgments](third-party.md). These components produce the trajectory format; they are not the CAES scorer.
+Compatibility sources retain Contriever-MSMARCO and DeBERTa-v3-large for retrieval and labeler/filter processing. The actual corpus extractor is `src/retrievers/multihop_data_extrator.py` (historical spelling preserved). Commands are `src/efficientrag_retrieve.py` and `src/efficientrag_qa.py`. Inspect configuration/model paths and current hardware before running them.
 
-Use a **separate** environment for the legacy upstream `requirements.txt`, which includes GPU/service dependencies and is not the validated lightweight profile. Do not install it as part of the CPU quick start. Inspect `src/conf/config.py`, model paths and current hardware before running the legacy pipeline. Its actual corpus extractor is `src/retrievers/multihop_data_extrator.py` (historical spelling preserved).
+Use a separate environment for the inherited `requirements.txt` (GPU/service dependencies). It is not the pure-vector core dependency set. `requirements-nlp.txt` exists only for optional historical lexical baselines; the public CAES does not load spaCy or scikit-learn. Existing synthesized data can be reused under its terms; CEBRA does not require rerunning the original 70B synthesis pipeline.
 
-The compatibility commands are `src/efficientrag_retrieve.py` and `src/efficientrag_qa.py`; their names remain unchanged so existing experiments and imports continue to work. Retrieval needs the corpus index and trained labeler/filter checkpoints. No large checkpoints are shipped or downloaded automatically. Existing synthesized data may be reused subject to its terms; reproducing CEBRA does not require launching the original 70B synthesis pipeline from scratch.
+Historical `src/evaluation/cmrg_calibrated.py`, `run_four_configs.py` and related modules remain byte-preserved reference code. Their feature-based scoring, safe-mode policies and old sweep logic are not the current paper implementation. For the current model and policy use only the `cebra_*` modules and public CLI.
 
-## Downstream QA
+## Reader integration
 
-The paper uses Meta-Llama-3-8B-Instruct on CUDA and Llama-3.3-70B-Instruct through hosted APIs. Download/access those models under their own terms and independently configure reader services. The retained legacy QA script supports its historical model aliases; this release does **not** claim to add a ready-to-run Llama-3.3-70B provider integration.
+Use `cebra_data.extract_final_chunks(sample)[0]` to build the distinct retained passages in original order. Send only the original question plus retained title/text to a reader, not `oracle` annotations or upstream labels.
 
-Use `extract_final_chunks` in the CAES module to assemble the unique retained passages, then provide only the question and passages to the reader. Record prompt template, model identifier, decoding parameters, service/runtime version, and answer/judgment provenance. Keep evidence-retention metrics separate from answer EM/F1/correctness and from reader latency. API costs or model outputs are not generated by `cebra.py evaluate`.
+The experiments use Meta-Llama-3-8B-Instruct on CUDA and Llama-3.3-70B-Instruct through hosted APIs, under their own licenses. No reader weights, running services or ready-to-run hosted-70B integration are bundled by the lightweight CLI. Record the exact prompt, model revision, decoding settings, environment, generated answer and judge provenance separately.
 
-Never commit service credentials or deployment endpoints. Keep secrets in environment variables or ignored local configuration. Do not publish full raw workspace backups as code-release assets.
+Retrieval Recall/Full-Cov and context size are not QA EM/F1/accuracy. Runtime measured with cached query embeddings is not online encoding or end-to-end reader latency. `evaluate` never generates answers, judge labels or API costs.
 
-## Baselines and scope
+## Privacy and scope
 
-The repository retains Semantic MMR, AdaGReS, submodular packing and other research utilities under `src/evaluation/`, plus retrieval-strategy baselines. Those have their own dependencies and protocols; `cebra.py calibrate` does not silently execute or retune them. See their command help before use. The current public verification exercises the CEBRA wrapper and its unchanged core; it is not a rerun of all GPU, reader or baseline experiments.
+Keep credentials and deployment details outside the repository. The release exporter excludes local outputs, Git history/configuration and old scorer binaries. Do not submit a raw workspace or `.git` as an anonymous artifact; see [anonymous packaging](anonymous-release.md).

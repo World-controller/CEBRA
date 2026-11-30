@@ -1,17 +1,33 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "dataset": "2wiki",
-  "model": "../models/caes-hotpotqa-transfer.pkl",
-  "model_sha256": "c06ccecad3f3b74cb7171ae2733edf4bdac4af3813f4897145218bc45ca34d1d",
+  "caes_type": "neural_submodular",
+  "model": "../models/caes-hotpotqa-pure.pt",
+  "model_sha256": "11a4e04f9a19529d3632b7b8a6f6677dd626676efcdf6e0412619751d5be8623",
+  "baos_protocol": "pure_threshold_v1",
   "operating_point": {
-    "threshold": 0.2,
-    "min_keep_per_iter": 0,
-    "relaxed_empty_gate": false
+    "threshold": 0.001,
+    "tier": "F_strict"
+  },
+  "calibration_metrics": {
+    "samples": 1000,
+    "recall": 0.9245,
+    "final_context_k": 2.384,
+    "raw_kept_count": 2.384,
+    "duplicate_ratio": 0.0,
+    "empty_final_context_count": 11
+  },
+  "budget_only_metrics": {
+    "samples": 1000,
+    "recall": 0.9315,
+    "final_context_k": 2.372,
+    "raw_kept_count": 2.372,
+    "duplicate_ratio": 0.0,
+    "empty_final_context_count": 11
   },
   "budget_reference": 3,
   "K_ref": 2.372,
   "calibration_samples": 1000,
-  "test_samples": 950,
   "max_recall_drop": 0.01,
-  "source": "Frozen retained-context experiment operating point; no recalibration for release."
+  "source": "Cal-only selection using all 103 zero-minimum points; unchanged locked neural coverage tensors."
 }

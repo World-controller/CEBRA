@@ -1,12 +1,14 @@
-# Frozen CAES scorers
+# Pure-vector neural CAES checkpoints
 
-These are the two unchanged, nine-feature scikit-learn artifacts used by the frozen dataset configurations. Each is 1,742 bytes; neither contains reader weights or a corpus.
+The public dataset configs load **only** these two neural checkpoints:
 
-| File | SHA-256 |
-|---|---|
-| `caes-2wiki-train.pkl` | `6d9ca0092b14b380baa2ca8051e4ae5bfb3dc6afdc56b2146781b47e02cc5fb0` |
-| `caes-hotpotqa-transfer.pkl` | `c06ccecad3f3b74cb7171ae2733edf4bdac4af3813f4897145218bc45ca34d1d` |
+| File | Training | Best epoch | Inference |
+|---|---|---:|---|
+| `caes-2wiki-pure.pt` | 14,576 2WikiMultiHopQA questions, default round-entry MSE | 12 | HotpotQA |
+| `caes-hotpotqa-pure.pt` | 4,811 HotpotQA questions, sequential Oracle + orth 0.02 | 1 | 2WikiMultiHopQA / MuSiQue |
 
-The first scorer is trained on 2WikiMultiHopQA and used for HotpotQA; the second is trained on HotpotQA validation-derived trajectories and shared by 2WikiMultiHopQA and MuSiQue. No release-time training was performed. Sidecars describe artifact/runtime provenance; the original pickle bytes are unchanged.
+Each contains four coverage-MLP tensors (`5378 → 384 → 384`), the fixed BGE-base/384/uniform contract, safe primitive training metadata and internal-validation provenance. They do **not** contain BGE encoder weights, a corpus, optimizer state, raw trajectories or private filesystem paths. The frozen, unused question-weight mapping was removed; all active coverage tensors are copied elementwise from the locked original model. Sidecars record source and converted SHA-256 values. No release-time benchmark training is performed.
 
-**Security:** only load trusted pickle files. Do not treat a matching checksum supplied by an unknown third party as evidence that its pickle is safe.
+`tools/import_neural_checkpoint.py` performs this explicit conversion with contract checks. `torch.load(..., weights_only=True)` is used by the public loader; nine-feature pickle scorers are not accepted. Only load model artifacts from sources you trust.
+
+Old `.pkl` files may remain in a developer checkout as byte-preserved historical provenance. They have no public config binding, are not read by the neural CLI and are excluded from anonymous exports. They are not the paper's current CAES implementation.

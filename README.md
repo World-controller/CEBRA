@@ -2,90 +2,123 @@
 
 ### State-Aware Chunk Reduction for Efficient Context Construction in Multi-Hop RAG
 
-CEBRA constructs compact reader contexts from fixed multi-hop retrieval trajectories. It scores a candidate using the evidence already retained, then applies a calibrated retention policy before downstream answer generation.
+CEBRA builds compact reader contexts on **fixed retrieval trajectories**. The public default is the VLDB pure-vector neural CAES with threshold-only BAOS. No hand-engineered lexical features, upstream label features, or logistic-regression scorer are used by this entry point.
 
-- **Coverage-Aware Evidence Scoring (CAES):** a nine-feature, class-balanced logistic-regression scorer estimates marginal supporting-evidence contribution.
-- **Budget-Aware Operating-point Selection (BAOS):** held-out calibration balances evidence preservation and average context size against a budget-only reference.
-- **Fixed retrieval, adaptive retention:** candidate retrieval and query updates stay unchanged; CEBRA controls which retrieved chunks enter the reader context.
+- **CAES:** frozen `BAAI/bge-base-en-v1.5` (768 dimensions), query/subquery retrieval prefix, offline FP16 chunk lookup, `5378 → 384 → 384` coverage MLP, MaxPool evidence state, uniform `1/384` weights and ReLU marginal gains. Already retained chunk IDs receive zero gain in later rounds.
+- **BAOS:** 103 thresholds, `F_strict → F_recall → H`, and no forced per-round retention.
+- **Fixed upstream/downstream:** original retrieval, candidate eligibility, query updates and reader prompts are not learned or changed by CEBRA. Upstream labels are never CAES inputs.
 
-![CEBRA framework from the manuscript: frozen upstream retrieval, CAES, BAOS, and test-time evidence retention](assets/framework-1.png)
+![Pure-vector neural CAES and threshold-only BAOS](assets/cebra-neural.svg)
 
-*CEBRA framework from the manuscript. [View the original PDF](assets/framework-1.pdf).*
+## Quick start: CPU-only execution example
 
-## Quick start
-
-Use Python 3.11 in a fresh environment. The example below requires **no GPU, LLM weights, API key, or paid inference**.
+Unpack the anonymous code archive and enter its `CEBRA/` directory. Use Python 3.11:
 
 ```bash
-git clone https://github.com/World-controller/CEBRA.git
-cd CEBRA
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-cebra.txt
-
-python src/cebra.py retain \
-  --config configs/hotpotqa.json \
-  --fpath examples/smoke/test.jsonl \
-  --output outputs/smoke-retained.jsonl \
-  --smoke-example
-
-python src/cebra.py evaluate \
-  --fpath outputs/smoke-retained.jsonl \
-  --output outputs/smoke-metrics.json
+python tools/smoke_example.py --output outputs/smoke-neural
 ```
 
-This is a **synthetic smoke example**, not a benchmark or a claim to reproduce paper results. `--smoke-example` explicitly uses regex lexical features only on marked synthetic rows. The bundled scorer is unchanged, but these example features are not the formal NLP profile. Output metadata records that distinction. Existing output files are never overwritten; use a new destination when rerunning.
+This is a **synthetic smoke example**: fictional questions, random normalized vectors, and a newly trained tiny-run MLP. It exercises `train → calibrate → retain → evaluate` without downloading BGE, using a GPU, or calling an API. It is **not a benchmark result**. Its metadata explicitly marks synthetic vectors; do not use these caches for paper reproduction. Outputs must be new paths.
 
-## Train, calibrate, retain, evaluate
+## The pure-vector model
 
-The public interface is `python src/cebra.py <command> --help`.
+Let normalized frozen query, round subquery and chunk embeddings be `q`, `u`, `c`, with `d=768`. The state-independent geometric input is
 
-| Command | Input | Output |
+```text
+[q, u, c, sqrt(d) q*c, |q-c|, sqrt(d) u*c, |u-c|, cos(q,c), cos(u,c)]
+```
+
+It has `7d+2 = 5378` dimensions. A two-layer MLP (`Linear → ReLU → Linear → Sigmoid`) produces `p ∈ [0,1]^384`. The active MLP has **2,213,376** trainable parameters; the encoder is always frozen and the uniform weight vector has no trainable mapping.
+
+```text
+m(S) = coordinatewise_max({p_j : j in S}),  m(empty) = 0
+F(S) = sum_k m_k(S) / 384
+g(c | S) = sum_k ReLU(p_c,k - m_k(S)) / 384
+```
+
+For fixed occurrence representations, `F` is normalized, monotone and submodular (Proposition 1), and gains are in `[0,1]`. A separate cross-round ID mask sets the gain to zero if the same chunk ID has already been kept, even if its new subquery changes its representation. All candidates in a round share the **round-entry** state; the state updates once, at the end of that round.
+
+## Commands and data
+
+| Command | Inputs | Outputs |
 |---|---|---|
-| `train` | Separate training trajectories with supporting-document IDs | CAES scorer and provenance sidecar |
-| `calibrate` | Calibration-only trajectories, split manifest, trained scorer | BAOS candidate curve and locked operating point |
-| `retain` | Retrieval trajectories and a frozen config or model + lock | Compatible JSONL with retention decisions |
-| `evaluate` | Retained trajectories with supporting-document annotations | Recall, unique context size, duplicates, empty contexts and schema coverage |
+| `encode-chunks` | Corpus `id/title/text` | Offline FP16 block vectors |
+| `encode-queries` | Explicitly supplied trajectories | Prefix-isolated FP32 query/subquery cache |
+| `train` | Training trajectories and frozen vectors/cache | Best neural checkpoint, epoch logs, internal validation/reload checks |
+| `calibrate` | Calibration-only trajectories, manifest and model | All 103 candidates and locked operating point |
+| `retain` | Trajectories, vectors and model + lock/config | Compatible retention JSONL |
+| `evaluate` | Retained trajectories with oracle annotations | Recall, Full-Cov, K, Words, Empty, Dup-Rate |
 
-For normal NLP features, first install the pinned language model:
+`python src/cebra.py <command> --help` documents every argument. No spaCy, scikit-learn, rank features or metadata scaler is required for these commands. See [reproducibility](docs/reproducibility.md), [trajectory format](docs/trajectory-format.md), and [advanced reader/upstream integration](docs/advanced.md).
+
+### Training recipes
+
+Both use question-level 90%/10% internal splits, seed 42, AdamW (`lr=0.001`, `weight_decay=0.0001`), 20 epochs, and a batch size of 32 questions. No external calibration/evaluation data is used for checkpoint selection.
 
 ```bash
-python -m pip install -r requirements-nlp.txt
+# Default: unweighted continuous-gain MSE, Oracle round-entry snapshots.
+python tools/train_caes_neural.py --fpath data/train.jsonl \
+  --vectors data/vectors --query-cache data/train-query-cache \
+  --output outputs/default-training
+
+# Optional collapse-stabilizing recipe: sequential Oracle teacher forcing + cosine penalty.
+python tools/train_caes_neural.py --fpath data/train.jsonl \
+  --vectors data/vectors --query-cache data/train-query-cache \
+  --oracle-update sequential --orth-lambda 0.02 \
+  --output outputs/stable-training
 ```
 
-See **[the reproducibility guide](docs/reproducibility.md)** for full commands, split manifests, frozen configurations and the exact BAOS selection behavior. See **[the trajectory format](docs/trajectory-format.md)** for input/output fields. The original research entry points remain compatible.
+The cosine penalty averages only same-question positive pairs covering **disjoint nonempty gold sets**, not aliases of one gold fact. Oracle state tensors are not detached. The stable recipe changes **training only**; validation and inference stay round-entry. Both recipes select `best.pt` by the smallest unweighted internal `val_mse`, matching the locked sequential+orth reference. Validation orthogonality and gold cosine are logged separately; neither is the selection objective. See the [exact training contract](docs/reproducibility.md#training-contract).
 
-### Frozen artifacts
+### Threshold-only BAOS
 
-| Evaluation dataset | Scorer training source | Threshold | Mode |
+`H = {0.0005, 0.001, 0.002, 0.005} ∪ {0.01, 0.02, ..., 0.99}`. Measure `(K_ref, R_ref, E_ref)` on calibration data with Budget-only `B=3`. With `delta=0.01`, use the first nonempty set:
+
+1. `F_strict`: `Recall >= R_ref - delta` and `Empty <= E_ref`.
+2. `F_recall`: `Recall >= R_ref - delta`.
+3. `H`: all thresholds.
+
+Minimize `abs(K-K_ref)`, breaking ties by **higher Recall → fewer Empty → lower threshold**. An eligible candidate is retained iff `gain >= threshold` (before score serialization rounding). A round with no qualifying candidate retains nothing. There are no `base/safe` modes, top-ups or minimum-retention CLI flags. **B=3 is a calibration reference, not a per-question CEBRA cap.**
+
+### Bundled neural models and locked points
+
+| Evaluation dataset | Neural training source/recipe | Threshold | Cal tier |
 |---|---|---:|---|
-| HotpotQA | 2WikiMultiHopQA training trajectories | 0.7 | base |
-| 2WikiMultiHopQA | HotpotQA validation-derived trajectories | 0.2 | base |
-| MuSiQue | Same HotpotQA transfer scorer | 0.1 | base |
+| HotpotQA | 14,576 2WikiMultiHopQA questions; default round-entry MSE | 0.0005 | `F_strict` |
+| 2WikiMultiHopQA | 4,811 HotpotQA questions; sequential + orth 0.02 | 0.001 | `F_strict` |
+| MuSiQue | Same HotpotQA transfer model | 0.001 | `F_strict` |
 
-The two small scorer files are copied unchanged and checked against recorded SHA-256 hashes. These are frozen operating points, not new fits or recalibration. `base` means no minimum-per-round fallback. The budget reference is `B=3`; **CEBRA is not a hard per-question top-3 selector**.
+The [model artifacts](models/README.md) contain unchanged coverage tensors converted from the locked final neural checkpoints, without unused mappings or private paths. Dataset configs bind those neural tensors and the 103-point zero-minimum Cal-only selection. Large encoder weights, corpora and private experiment outputs are not bundled. Exact experiments additionally need the published-protocol split IDs and fixed trajectories, not arbitrary benchmark subsets.
 
-## Data and downstream readers
+## Tests and anonymous distribution
 
-The quick start includes synthetic text only. Full experiments require separately prepared corpus data, split IDs and retrieval trajectories. Source datasets: [HotpotQA](https://hotpotqa.github.io/), [2WikiMultiHopQA](https://github.com/Alab-NII/2wikimultihop), and [MuSiQue](https://github.com/StonyBrookNLP/musique).
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+python tools/export_anonymous.py --output dist/CEBRA-anonymous.zip
+```
 
-The [advanced guide](docs/advanced.md) covers trajectory generation, baseline evaluation and reader integration. The paper uses an 8B reader with CUDA and a 70B reader through hosted APIs. Those stages have separate hardware, model-access and service requirements; they are not part of the CPU smoke example. Full datasets, large model weights and complete historical experiment outputs are not bundled in this code release.
+The exporter excludes Git metadata, local environments, caches, experiment outputs, old scorer weights and old architecture images. **Submit that archive, not a zip of the working checkout**: local Git configuration/history is not anonymized or rewritten. No repository URL identifying the submitting authors is embedded in this documentation. See [anonymous release boundaries](docs/anonymous-release.md).
 
 ## Code map
 
-- [`src/cebra.py`](src/cebra.py): public commands and validation.
-- [`src/evaluation/cmrg_calibrated.py`](src/evaluation/cmrg_calibrated.py): CAES features, training and stateful retention.
-- [`src/evaluation/run_four_configs.py`](src/evaluation/run_four_configs.py): budget-matched BAOS selection and streaming replay.
-- [`configs/`](configs/): frozen dataset operating points.
-- [`models/`](models/): trusted scorer artifacts and hash metadata.
-- [`tests/`](tests/): command, parity, boundary and publication checks.
+- [`src/cebra.py`](src/cebra.py): public CLI; no historical scorer fallback.
+- [`src/cebra_neural.py`](src/cebra_neural.py): geometric MLP, checkpoint contract and instance state.
+- [`src/cebra_vectors.py`](src/cebra_vectors.py): frozen encoder and read-only caches.
+- [`src/cebra_training.py`](src/cebra_training.py): Oracle supervision, MSE and optional orthogonality.
+- [`src/cebra_baos.py`](src/cebra_baos.py): the 103-point, three-tier pure-threshold policy.
+- [`src/cebra_data.py`](src/cebra_data.py): shared trajectory I/O, B=3 reference and metrics.
+- [`tests/`](tests/): mathematical, training, CLI, policy and publication checks.
 
-## Paper and citation
+Historical retrieval/evaluation modules are retained for attribution and provenance; they are not imported by the public CAES/BAOS path. Their older policies do not define the current method.
 
-This repository accompanies **CEBRA: State-Aware Chunk Reduction for Efficient Context Construction in Multi-Hop RAG**. Bibliographic metadata and a paper link will be added when available; no publication venue, acceptance status or DOI is asserted here. For now, reference this repository URL and the exact commit you use.
+## Paper and third-party terms
 
-## License and third-party components
+This anonymous artifact accompanies **CEBRA: State-Aware Chunk Reduction for Efficient Context Construction in Multi-Hop RAG**. Identifying bibliographic metadata will be provided after the anonymous review phase.
 
-Code is distributed under the [MIT license](LICENSE). Existing copyright and license notices are preserved. See [third-party acknowledgments](docs/third-party.md) and [NOTICE](NOTICE) for source attribution and model-license requirements. Model and dataset terms apply separately.
+Code follows the [MIT license](LICENSE). Existing third-party copyright and license notices are preserved; see [acknowledgments](docs/third-party.md) and [NOTICE](NOTICE). BGE, reader models and datasets retain their own terms. Data sources: [HotpotQA](https://hotpotqa.github.io/), [2WikiMultiHopQA](https://github.com/Alab-NII/2wikimultihop), [MuSiQue](https://github.com/StonyBrookNLP/musique).
 
 Built with Meta Llama 3.

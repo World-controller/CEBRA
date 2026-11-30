@@ -26,3 +26,7 @@ For work relying on this retrieval infrastructure, cite:
 Meta Llama 3 and Llama 3.3 are external reader models. Their community licenses and acceptable-use policies apply independently of the MIT code license. See [NOTICE](../NOTICE), the [Llama 3 model card](https://huggingface.co/meta-llama/Meta-Llama-3-8B-Instruct), and the [Llama 3.3 model card](https://huggingface.co/meta-llama/Llama-3.3-70B-Instruct). Reader weights are not bundled here. The existing “Built with Meta Llama 3” notice is retained.
 
 Contriever, DeBERTa, spaCy language pipelines and benchmark datasets have their own applicable licenses. Install or download them from their official sources. Existing baseline module docstrings describe implementation provenance and limitations; they are not replaced with blanket CEBRA authorship claims.
+
+## Frozen vector encoder
+
+The public CAES uses [BAAI/bge-base-en-v1.5](https://huggingface.co/BAAI/bge-base-en-v1.5) with CLS pooling and L2 normalization. Its model-card license applies separately. This package contains only the coverage MLP, not BGE weights; query-prefix and encoding settings are specified in the reproducibility guide. No third-party author attribution is an identification of the submitting CEBRA authors.

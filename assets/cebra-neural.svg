@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="460" viewBox="0 0 1240 460" role="img" aria-labelledby="title desc">
+  <title id="title">Pure-vector neural CAES and threshold-only BAOS</title>
+  <desc id="desc">Frozen BGE-base query and subquery vectors combine with offline chunk vectors in a 5378-dimensional interaction vector. A two-layer MLP predicts 384 coverage coordinates. Uniform residual gains use round-entry MaxPool state and a repeated-ID mask. BAOS selects one of 103 pure thresholds through three feasible tiers.</desc>
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#456075"/></marker></defs>
+  <rect width="1240" height="460" rx="16" fill="#f7f9fc"/>
+  <g font-family="Arial,Helvetica,sans-serif" fill="#17364d">
+    <text x="36" y="42" font-size="23" font-weight="bold">CEBRA  ·  pure-vector evidence scoring and calibrated retention</text>
+    <rect x="35" y="80" width="225" height="155" rx="10" fill="#e4eef8" stroke="#638aaf"/>
+    <text x="55" y="111" font-size="18" font-weight="bold">Frozen BGE-base</text>
+    <text x="55" y="141" font-size="16">query + subquery: prefix</text>
+    <text x="55" y="168" font-size="16">CLS / L2 · d = 768</text>
+    <text x="55" y="203" font-size="16">chunk: FP16 offline lookup</text>
+    <rect x="305" y="80" width="220" height="155" rx="10" fill="#e4eef8" stroke="#638aaf"/>
+    <text x="325" y="111" font-size="18" font-weight="bold">Geometric interactions</text>
+    <text x="325" y="145" font-size="16">7d + 2 = 5378 inputs</text>
+    <text x="325" y="177" font-size="16">sqrt(d)-scaled products</text>
+    <text x="325" y="206" font-size="16">No label / lexical features</text>
+    <rect x="570" y="80" width="255" height="155" rx="10" fill="#e1f0ea" stroke="#519b83"/>
+    <text x="590" y="111" font-size="18" font-weight="bold">Coverage MLP</text>
+    <text x="590" y="145" font-size="17">5378 → 384 → 384</text>
+    <text x="590" y="177" font-size="16">ReLU → sigmoid coverage p</text>
+    <text x="590" y="206" font-size="16">Uniform weights: 1 / 384</text>
+    <rect x="870" y="80" width="330" height="155" rx="10" fill="#e1f0ea" stroke="#519b83"/>
+    <text x="890" y="111" font-size="18" font-weight="bold">Marginal gain</text>
+    <text x="890" y="145" font-size="17">sum(ReLU(p − m)) / 384</text>
+    <text x="890" y="177" font-size="16">Round-entry MaxPool water level</text>
+    <text x="890" y="206" font-size="16">Previously kept ID → gain = 0</text>
+    <rect x="430" y="310" width="475" height="112" rx="10" fill="#fff0dc" stroke="#c49553"/>
+    <text x="450" y="342" font-size="18" font-weight="bold">BAOS: 103 thresholds · B=3 reference</text>
+    <text x="450" y="373" font-size="17">F_strict → F_recall → H · closest average K</text>
+    <text x="450" y="401" font-size="16">Keep iff score ≥ threshold · no minimum retention</text>
+    <text x="35" y="323" font-size="16">Oracle training: unweighted MSE</text>
+    <text x="35" y="352" font-size="16">Optional: sequential + orth 0.02</text>
+    <text x="35" y="392" font-size="15">Question-level 90/10 validation</text>
+    <text x="955" y="334" font-size="17" font-weight="bold">Retained context</text>
+    <text x="955" y="365" font-size="16">Round-end state update</text>
+    <text x="955" y="395" font-size="16">Unchanged reader</text>
+  </g>
+  <g stroke="#456075" stroke-width="2.5" fill="none" marker-end="url(#arrow)">
+    <path d="M260 157 H300"/><path d="M525 157 H565"/><path d="M825 157 H865"/>
+    <path d="M1035 236 V273 H700 V304"/><path d="M906 367 H944"/>
+  </g>
+</svg>

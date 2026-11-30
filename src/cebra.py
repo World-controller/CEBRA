@@ -1,335 +1,245 @@
 #!/usr/bin/env python3
-"""Public CEBRA entry point. Algorithms and serialized fields stay in their original modules."""
+"""Public pure-vector CAES + threshold-only BAOS command line interface."""
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-from copy import deepcopy
-import hashlib
-import importlib.metadata
-import json
 from pathlib import Path
 import sys
-import tempfile
-from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-NLP_PROFILE = {"spacy": "3.7.5", "model": "en_core_web_sm", "model_version": "3.7.0"}
-SMOKE_PROFILE = {"name": "explicit-regex-smoke-only"}
 
 
-def sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
-def new_output(path: Path, inputs: list[Path]) -> None:
-    if path.resolve() in {p.resolve() for p in inputs}:
-        raise ValueError("Output must not overwrite an input.")
+def new_output(path, inputs=()):
+    path = Path(path)
+    if path.resolve() in {Path(p).resolve() for p in inputs}:
+        raise ValueError('Output must not overwrite an input.')
     if path.exists():
-        raise ValueError(f"Output already exists: {path}. Choose a new output path.")
+        raise ValueError(f'Output already exists: {path}. Choose a new output path.')
 
 
-def engines():
-    # Keep --help usable even before scientific dependencies are installed.
-    sys.path.insert(0, str(ROOT / "src" / "evaluation"))
-    import cmrg_calibrated as caes
-    import cmrg_controls as controls
-    import run_four_configs as baos
-    import cmrg_retrieve_metrics as metrics
-    return caes, controls, baos, metrics
+def encoder_from_args(args):
+    from cebra_vectors import QueryCache, FrozenBGEEncoder
+    if getattr(args,'query_cache',None):
+        return QueryCache(args.query_cache)
+    return FrozenBGEEncoder(device=args.encoder_device,local_files_only=args.local_files_only)
 
 
-def load_nlp(smoke: bool):
-    if smoke:
-        return None
-    try:
-        import spacy
-        if spacy.__version__ != NLP_PROFILE["spacy"]:
-            raise ValueError(f"CEBRA release NLP profile requires spaCy {NLP_PROFILE['spacy']}.")
-        nlp = spacy.load(NLP_PROFILE["model"])
-        if nlp.meta.get("version") != NLP_PROFILE["model_version"]:
-            raise ValueError("Incorrect en_core_web_sm version for the release NLP profile.")
-        if not {"parser", "ner", "lemmatizer"}.issubset(nlp.pipe_names):
-            raise ValueError("The full parser, NER, and lemmatizer pipeline is required.")
-        return nlp
-    except (ImportError, OSError) as error:
-        raise ValueError("Missing NLP dependency. Install requirements-cebra.txt and the pinned NLP wheel; no fallback is used.") from error
-
-
-@contextmanager
-def nlp_override(caes, nlp):
-    previous = caes.load_nlp
-    caes.clear_term_cache()
-    caes.load_nlp = lambda: nlp
-    try:
-        yield
-    finally:
-        caes.load_nlp = previous
-        caes.clear_term_cache()
-
-
-def load_rows(path: Path, *, smoke: bool = False, gold: bool = False) -> list[dict]:
-    rows = []
-    for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        if not isinstance(row, dict):
-            raise ValueError(f"Row {index} must be an object.")
-        if smoke and row.get("_cebra_example") != "synthetic-smoke":
-            raise ValueError("--smoke-example accepts only explicitly marked synthetic smoke rows.")
-        if gold and not isinstance(row.get("oracle"), list):
-            raise ValueError("Training/calibration requires an explicit oracle list on each row.")
-        keys = sorted(int(k) for k in row if k.isdigit())
-        if keys != list(range(len(keys))) or len(keys) > 4:
-            raise ValueError("Trajectory rounds must be contiguous keys 0..3; longer trajectories are not silently truncated.")
-        for key in keys:
-            docs = row[str(key)].get("docs")
-            if not isinstance(docs, list):
-                raise ValueError("Each round must contain a docs list.")
-            for doc in docs:
-                if not isinstance(doc, dict) or not doc.get("id"):
-                    raise ValueError("Each document must have a nonempty id.")
-                if doc.get("label") not in {"<CONTINUE>", "<FINISH>", "<TERMINATE>"}:
-                    raise ValueError("Each document requires a recognized upstream label.")
-        rows.append(row)
-    if not rows:
-        raise ValueError("Input contains no questions (an individual empty context is supported).")
-    return rows
-
-
-def clean_rows(rows, baos):
-    return [baos.clean_sample(row, {name: 0 for name in baos.REPLAY_FIELDS}) for row in rows]
-
-
-def write_rows(path: Path, rows):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as stream:
-        for row in rows:
-            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-
-def model_metadata_path(model: Path) -> Path:
-    return Path(str(model) + ".meta.json")
-
-
-def load_checked_model(path: Path, metadata: dict, caes):
-    # Pickle is executable: load only trusted artifacts, after checking bytes and runtime.
-    if sha256(path) != metadata.get("model_sha256"):
-        raise ValueError("Model SHA-256 does not match the declared artifact.")
-    version = importlib.metadata.version("scikit-learn")
-    if version != metadata.get("scikit_learn"):
-        raise ValueError(f"Model requires scikit-learn {metadata.get('scikit_learn')}; found {version}.")
-    model, names = caes.load_model(str(path))
-    if names != caes.FEATURE_NAMES or names != metadata.get("feature_names"):
-        raise ValueError("CEBRA requires the ordered nine-feature scorer; model feature mismatch.")
-    if model.n_features_in_ != len(names) or list(model.classes_) != [0, 1]:
-        raise ValueError("Invalid scorer dimensions or class order.")
-    return model, names
-
-
-def resolve_model(args, caes):
-    config = read_json(args.config) if getattr(args, "config", None) else None
-    if config is not None:
-        if config.get("schema_version") != 1:
-            raise ValueError("Unsupported CEBRA configuration version.")
-        model_path = (args.config.parent / config["model"]).resolve()
-        metadata = read_json(model_metadata_path(model_path))
-        if metadata["model_sha256"] != config["model_sha256"]:
-            raise ValueError("Configuration and model metadata disagree.")
+def resolve_model(args):
+    from cebra_data import read_json, sha256
+    from cebra_neural import load_checkpoint
+    config = read_json(args.config) if getattr(args,'config',None) else None
+    if config:
+        if config.get('schema_version') != 2 or config.get('caes_type') != 'neural_submodular':
+            raise ValueError('A version-2 pure-vector neural dataset configuration is required.')
+        path = (args.config.parent / config['model']).resolve()
+        if config.get('model_sha256') != sha256(path):
+            raise ValueError('Configuration/model checksum mismatch.')
     else:
-        model_path = args.model.resolve()
-        metadata = read_json(model_metadata_path(model_path))
-    expected_nlp = SMOKE_PROFILE if args.smoke_example else NLP_PROFILE
-    if not args.smoke_example and metadata.get("nlp_profile") != expected_nlp:
-        raise ValueError("A smoke-trained or incompatible NLP-profile model cannot be used for formal runs.")
-    model, names = load_checked_model(model_path, metadata, caes)
-    return model_path, metadata, model, names, config
+        path = args.model.resolve()
+    model, checkpoint = load_checkpoint(path,device=args.device)
+    metadata = {**checkpoint['training'],'model_sha256':sha256(path)}
+    sidecar = Path(str(path)+'.meta.json')
+    if sidecar.exists():
+        extra = read_json(sidecar)
+        if extra.get('model_sha256') != sha256(path):
+            raise ValueError('Checkpoint metadata/model checksum mismatch.')
+        if 'input_sha256' in extra:
+            metadata['input_sha256'] = extra['input_sha256']
+    return path, model, metadata, config
 
 
-def provenance(args, model_path=None):
-    return {
-        "command": args.command,
-        "input_sha256": sha256(args.fpath),
-        "synthetic_smoke_example": any(
-            json.loads(line).get("_cebra_example") == "synthetic-smoke"
-            for line in args.fpath.read_text(encoding="utf-8").splitlines() if line.strip()
-        ),
-        "regex_smoke_mode": bool(getattr(args, "smoke_example", False)),
-        "nlp_profile": SMOKE_PROFILE if getattr(args, "smoke_example", False) else NLP_PROFILE,
-        "model_sha256": sha256(model_path) if model_path else None,
-        "full_benchmark_reproduction": False,
-    }
+def runtime_from_args(args,model):
+    from cebra_neural import NeuralCAESRuntime
+    from cebra_vectors import EmbeddingStore
+    return NeuralCAESRuntime(model,EmbeddingStore(args.vectors),encoder_from_args(args))
+
+
+def provenance(args,model_path=None,metadata=None,lock=None):
+    from cebra_data import sha256, read_json
+    from cebra_neural import MODEL_CONFIG
+    vector_meta = read_json(args.vectors/'metadata.json') if getattr(args,'vectors',None) else {}
+    query_meta = read_json(args.query_cache/'READY.json') if getattr(args,'query_cache',None) else {}
+    return {'command':args.command,'input_sha256':sha256(args.fpath),
+            'caes_type':'neural_submodular','model_config':MODEL_CONFIG,
+            'synthetic_vectors':any(bool(value.get('synthetic_vectors',False))
+                                    for value in (vector_meta,query_meta,metadata or {},lock or {})),
+            'model_sha256':sha256(model_path) if model_path else None}
 
 
 def train(args):
-    caes, _, baos, _ = engines()
-    new_output(args.output, [args.fpath])
-    meta_path = model_metadata_path(args.output)
-    new_output(meta_path, [args.fpath])
-    rows = clean_rows(load_rows(args.fpath, smoke=args.smoke_example, gold=True), baos)
-    nlp = load_nlp(args.smoke_example)
-    with tempfile.TemporaryDirectory(prefix="cebra-train-") as directory:
-        clean = Path(directory) / "train.jsonl"
-        write_rows(clean, rows)
-        opts = argparse.Namespace(fpath=str(clean), output=str(args.output), summary_output=None,
-                                  train_offset=0, train_limit=len(rows), max_iter=1000, seed=42, drop_features="")
-        with nlp_override(caes, nlp):
-            caes.train_model(opts)
-    metadata = provenance(args, args.output)
-    metadata.update(feature_names=caes.FEATURE_NAMES, scikit_learn=importlib.metadata.version("scikit-learn"),
-                    training_samples=len(rows), seed=42, C=1, max_iter=1000,
-                    training_ids=[str(row["id"]) for row in rows if "id" in row])
-    write_json(meta_path, metadata)
+    from cebra_data import load_rows, sha256, write_json
+    from cebra_training import TrainingConfig, train_model
+    from cebra_vectors import EmbeddingStore
+    new_output(args.output,[args.fpath,args.vectors])
+    config = TrainingConfig(**{name:getattr(args,name) for name in TrainingConfig.__dataclass_fields__})
+    summary = train_model(load_rows(args.fpath,gold=True),EmbeddingStore(args.vectors),
+                          encoder_from_args(args),args.output,config,device=args.device)
+    path=args.output/'best.pt'
+    write_json(Path(str(path)+'.meta.json'),{**provenance(args,path,summary),'summary':summary})
+    print(f'Best checkpoint: {path}; reload max error: {summary["checkpoint_reload_max_abs_error"]}')
 
 
-def check_calibration_manifest(args, rows, metadata):
-    manifest = read_json(args.split_manifest)
-    if manifest.get("split") != "calibration" or manifest.get("sha256") != sha256(args.fpath):
-        raise ValueError("A calibration-only manifest matching this input SHA-256 is required.")
-    ids = [str(row.get("id", "")) for row in rows]
-    if not all(ids) or len(ids) != len(set(ids)) or manifest.get("question_ids") != ids:
-        raise ValueError("Calibration question IDs must be unique and exactly match the ordered manifest.")
-    if manifest.get("samples") != len(rows):
-        raise ValueError("Calibration sample count mismatch.")
-    if set(ids).intersection(metadata.get("training_ids", [])):
-        raise ValueError("Calibration overlaps this scorer's recorded training IDs.")
-    if sha256(args.fpath) == metadata.get("input_sha256"):
-        raise ValueError("Training input cannot also be used for calibration.")
+def check_calibration_manifest(args,rows,metadata):
+    from cebra_data import read_json, sha256, question_id
+    manifest=read_json(args.split_manifest)
+    if manifest.get('split')!='calibration' or manifest.get('sha256')!=sha256(args.fpath):
+        raise ValueError('A matching calibration-only split manifest is required.')
+    ids=[question_id(row) for row in rows]
+    if not all(ids) or len(set(ids))!=len(ids) or manifest.get('question_ids')!=ids:
+        raise ValueError('Calibration IDs must be unique and match the ordered manifest.')
+    if manifest.get('samples')!=len(rows):
+        raise ValueError('Calibration sample count mismatch.')
+    if set(ids)&set(metadata.get('train_ids',[])+metadata.get('val_ids',[])):
+        raise ValueError('Calibration overlaps internal training/validation IDs.')
+    if sha256(args.fpath)==metadata.get('input_sha256'):
+        raise ValueError('Training input cannot also be calibration input.')
     return manifest
 
 
 def calibrate(args):
-    caes, controls, baos, _ = engines()
-    model_path, metadata, model, names, config = resolve_model(args, caes)
-    new_output(args.output, [args.fpath, model_path, args.split_manifest])
-    rows = load_rows(args.fpath, smoke=args.smoke_example, gold=True)
-    manifest = check_calibration_manifest(args, rows, metadata)
-    rows = clean_rows(rows, baos)
-    nlp = load_nlp(args.smoke_example)
-    budget_rows = [controls.budget_only_replay(deepcopy(row), args.budget) for row in rows]
-    with tempfile.TemporaryDirectory(prefix="cebra-calibration-") as directory:
-        clean = Path(directory) / "calibration.jsonl"
-        budget = Path(directory) / "budget.jsonl"
-        write_rows(clean, rows)
-        write_rows(budget, budget_rows)
-        curve = baos.sweep_for_budget_match(
-            clean, budget, nlp=nlp, model=model, feature_names=names,
-            thresholds=baos.parse_csv_floats(baos.DEFAULT_THRESHOLDS), min_keep_values=[0, 1],
-            max_recall_drop=0.01, sweep_limit=len(rows))
-    lock = {"schema_version": 1, **provenance(args, model_path), **curve,
-            "dataset": manifest.get("dataset"), "split_manifest_sha256": sha256(args.split_manifest),
-            "calibration_ids": manifest["question_ids"], "budget_reference": args.budget,
-            "max_recall_drop": 0.01, "K_ref": curve["budget_only_metrics"]["final_context_k"],
-            "test_data_used_for_selection": False, "feature_names": names}
-    write_json(args.output, lock)
-    print(json.dumps({"selected": curve["selected"], "K_ref": lock["K_ref"]}, indent=2))
+    import json
+    import cebra_baos as baos
+    from cebra_data import load_rows, clean_sample, sha256, write_json
+    path,model,metadata,_=resolve_model(args)
+    new_output(args.output,[args.fpath,path,args.split_manifest])
+    rows=load_rows(args.fpath,gold=True)
+    manifest=check_calibration_manifest(args,rows,metadata)
+    rows=[clean_sample(row) for row in rows]
+    curve=baos.calibrate_rows(rows,model=runtime_from_args(args,model))
+    lock={'schema_version':2,**provenance(args,path,metadata),**curve,'dataset':manifest.get('dataset'),
+          'split_manifest_sha256':sha256(args.split_manifest),
+          'calibration_ids':manifest['question_ids'],'budget_reference':3,
+          'max_recall_drop':.01,'K_ref':curve['budget_only_metrics']['final_context_k'],
+          'test_data_used_for_selection':False,'baos_protocol':baos.PROTOCOL,
+          'threshold_grid':baos.threshold_grid()}
+    write_json(args.output,lock)
+    print(json.dumps({'selected':curve['selected'],'K_ref':lock['K_ref']},indent=2))
 
 
 def retain(args):
-    caes, _, baos, _ = engines()
-    model_path, metadata, model, names, config = resolve_model(args, caes)
-    inputs = [args.fpath, model_path] + ([args.lock] if args.lock else [])
-    new_output(args.output, inputs)
-    sidecar = Path(str(args.output) + ".meta.json")
-    new_output(sidecar, inputs)
-    rows = load_rows(args.fpath, smoke=args.smoke_example)
+    import cebra_baos as baos
+    from cebra_data import load_rows, read_json, write_rows, write_json, clean_sample, question_id, sha256
+    path,model,metadata,config=resolve_model(args)
+    inputs=[args.fpath,path]+([args.lock] if args.lock else [])
+    new_output(args.output,inputs)
+    sidecar=Path(str(args.output)+'.meta.json'); new_output(sidecar,inputs)
+    rows=load_rows(args.fpath)
+    lock=None
     if args.lock:
-        lock = read_json(args.lock)
-        if lock.get("schema_version") != 1 or lock.get("model_sha256") != sha256(model_path):
-            raise ValueError("Calibration lock/model mismatch.")
-        if lock.get("feature_names") != names:
-            raise ValueError("Calibration lock feature order mismatch.")
-        if lock.get("nlp_profile") != (SMOKE_PROFILE if args.smoke_example else NLP_PROFILE):
-            raise ValueError("Calibration lock NLP profile mismatch.")
-        if set(str(r.get("id", "")) for r in rows).intersection(lock.get("calibration_ids", [])):
-            raise ValueError("Retention input overlaps calibration IDs; use disjoint evaluation input.")
-        point = lock["selected"]
+        lock=read_json(args.lock)
+        if (lock.get('schema_version')!=2 or lock.get('model_sha256')!=sha256(path)
+                or lock.get('baos_protocol')!=baos.PROTOCOL):
+            raise ValueError('Calibration lock/model/protocol mismatch.')
+        if set(question_id(row) for row in rows)&set(lock.get('calibration_ids',[])):
+            raise ValueError('Retention input overlaps calibration IDs; use disjoint evaluation input.')
+        point=lock['selected']
     elif config:
-        point = config["operating_point"]
+        if config.get('baos_protocol')!=baos.PROTOCOL:
+            raise ValueError('Dataset configuration BAOS protocol mismatch.')
+        point=config['operating_point']
     else:
-        raise ValueError("Custom models require --lock; frozen --config supplies an existing operating point.")
-    threshold, minimum = point["threshold"], point["min_keep_per_iter"]
-    if not 0 <= threshold <= 1 or minimum not in (0, 1):
-        raise ValueError("Invalid operating point.")
-    nlp = load_nlp(args.smoke_example)
-    rows = clean_rows(rows, baos)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="cebra-retain-") as directory:
-        clean = Path(directory) / "input.jsonl"
-        write_rows(clean, rows)
-        baos.replay_to_file_streaming(clean, nlp=nlp, model=model, feature_names=names,
-                                     threshold=threshold, min_keep_per_iter=minimum,
-                                     output_path=args.output, skip_existing=False)
-    write_json(sidecar, {**provenance(args, model_path), "operating_point": point,
-                        "output_sha256": sha256(args.output), "samples": len(rows),
-                        "calibration_lock_sha256": sha256(args.lock) if args.lock else None})
-    print(f"Wrote {len(rows)} questions to {args.output}")
+        raise ValueError('Custom neural models require --lock; --config supplies a locked point.')
+    threshold=baos.threshold_from_point(point)
+    runtime=runtime_from_args(args,model)
+    write_rows(args.output,(baos.replay_sample_calibrated(clean_sample(row),model=runtime,threshold=threshold) for row in rows))
+    write_json(sidecar,{**provenance(args,path,metadata,lock),'operating_point':point,'baos_protocol':baos.PROTOCOL,
+                       'output_sha256':sha256(args.output),'samples':len(rows),
+                       'calibration_lock_sha256':sha256(args.lock) if args.lock else None})
+    print(f'Wrote {len(rows)} questions to {args.output}')
 
 
 def evaluate(args):
-    _, _, _, metrics = engines()
-    new_output(args.output, [args.fpath])
-    rows = load_rows(args.fpath)
-    if any(not isinstance(row.get("oracle_ids", row.get("oracle")), list) for row in rows):
-        raise ValueError("Recall evaluation requires oracle or oracle_ids; retention itself does not.")
-    # Delegate the complete report, including ID splitting and schema coverage, unchanged.
-    previous = sys.argv
-    try:
-        sys.argv = ["cebra-evaluate", "--fpath", str(args.fpath), "--output", str(args.output)]
-        metrics.main()
-    finally:
-        sys.argv = previous
+    from cebra_data import load_rows, retrieval_metrics, write_json, read_json
+    new_output(args.output,[args.fpath])
+    rows=load_rows(args.fpath)
+    if any(not isinstance(row.get('oracle_ids',row.get('oracle')),list) for row in rows):
+        raise ValueError('Recall evaluation requires oracle or oracle_ids; retention does not.')
+    metrics=retrieval_metrics(rows)
+    sidecar=Path(str(args.fpath)+'.meta.json')
+    metadata=read_json(sidecar) if sidecar.exists() else {}
+    metrics['synthetic_vectors']=bool(metadata.get('synthetic_vectors',False))
+    write_json(args.output,metrics)
+    print(metrics)
+
+
+def encode_chunks(args):
+    import json
+    from cebra_vectors import FrozenBGEEncoder, chunk_input, save_chunk_store
+    new_output(args.output,[args.fpath])
+    rows=[json.loads(line) for line in args.fpath.read_text(encoding='utf-8').splitlines() if line.strip()]
+    if not rows or any(not row.get('id') for row in rows):
+        raise ValueError('Corpus rows require id, optional title, and text.')
+    ids=[str(row['id']) for row in rows]
+    if len(ids)!=len(set(ids)):
+        raise ValueError('Corpus IDs must be unique; resolve inconsistent duplicates before encoding.')
+    encoder=FrozenBGEEncoder(device=args.encoder_device,local_files_only=args.local_files_only)
+    vectors=encoder.encode([chunk_input(row) for row in rows],batch_size=args.batch_size)
+    save_chunk_store(args.output,ids,vectors,dataset=args.dataset)
+
+
+def encode_queries(args):
+    from cebra_data import load_rows, question_text, subquery, occurrences
+    from cebra_vectors import BGE_PREFIX, FrozenBGEEncoder, save_query_cache
+    new_output(args.output,[args.fpath])
+    rows=load_rows(args.fpath)
+    texts=list(dict.fromkeys(text for row in rows for text in
+                             [question_text(row),*[subquery(row,t) for t,_,_ in occurrences(row)]]))
+    encoder=FrozenBGEEncoder(device=args.encoder_device,local_files_only=args.local_files_only)
+    vectors=encoder.encode([BGE_PREFIX+text for text in texts],batch_size=args.batch_size)
+    save_query_cache(args.output,texts,vectors)
 
 
 def parser():
-    p = argparse.ArgumentParser(description="CEBRA: state-aware chunk reduction on fixed retrieval trajectories.")
-    sub = p.add_subparsers(dest="command", required=True)
-    for name, function, help_text in [
-        ("train", train, "Train the nine-feature CAES scorer on training trajectories."),
-        ("calibrate", calibrate, "Select a BAOS point using calibration-only data."),
-        ("retain", retain, "Apply a frozen scorer and operating point."),
-        ("evaluate", evaluate, "Evaluate retained supporting-evidence recall and context size."),
+    p=argparse.ArgumentParser(description='CEBRA: pure-vector neural CAES and 103-point pure-threshold BAOS.',allow_abbrev=False)
+    sub=p.add_subparsers(dest='command',required=True)
+    for name,function,help_text in [
+        ('train',train,'Train the frozen-vector coverage MLP with question-disjoint 90/10 validation.'),
+        ('calibrate',calibrate,'Cal-only 103-point F_strict -> F_recall -> H selection against B=3.'),
+        ('retain',retain,'Round-entry neural scoring; retain eligible candidates iff gain >= locked threshold.'),
+        ('evaluate',evaluate,'Evaluate oracle recall, full coverage, unique chunks, words, empty contexts and duplicates.'),
+        ('encode-chunks',encode_chunks,'Explicit offline preparation: corpus id/title/text -> FP16 chunk vectors.'),
+        ('encode-queries',encode_queries,'Explicit query/subquery FP32 cache with BGE_PREFIX.'),
     ]:
-        cmd = sub.add_parser(name, help=help_text, description=help_text)
-        cmd.add_argument("--fpath", type=Path, required=True, help="Input trajectory JSONL.")
-        cmd.add_argument("--output", type=Path, required=True, help="New output file; existing files are never overwritten.")
+        cmd=sub.add_parser(name,help=help_text,description=help_text,allow_abbrev=False)
+        cmd.add_argument('--fpath',type=Path,required=True,help='Input trajectory JSONL (corpus JSONL for encode-chunks).')
+        cmd.add_argument('--output',type=Path,required=True,help='New output file, or new directory for train/encode commands.')
         cmd.set_defaults(func=function)
-        if name != "evaluate":
-            cmd.add_argument("--smoke-example", action="store_true", help="Explicit regex features for marked synthetic smoke rows only; NOT paper reproduction.")
-        if name in {"calibrate", "retain"}:
-            group = cmd.add_mutually_exclusive_group(required=True)
-            group.add_argument("--config", type=Path, help="Frozen dataset configuration (model paths relative to config).")
-            group.add_argument("--model", type=Path, help="Trusted scorer with a matching .meta.json sidecar.")
-        if name == "calibrate":
-            cmd.add_argument("--split-manifest", type=Path, required=True, help="Calibration split, input SHA-256, sample count, and ordered question IDs.")
-            cmd.add_argument("--budget", type=int, choices=range(1, 101), default=3, help="Budget-only reference cap; paper default 3 (not a CEBRA per-question cap).")
-        if name == "retain":
-            cmd.add_argument("--lock", type=Path, help="A calibration lock; otherwise use the frozen config point.")
+        if name in {'train','calibrate','retain'}:
+            cmd.add_argument('--vectors',type=Path,required=True,help='Existing pinned BGE-base FP16 chunk-store directory.')
+            cmd.add_argument('--query-cache',type=Path,help='Existing prefix-isolated FP32 query/subquery cache; no encoder load.')
+            cmd.add_argument('--device',default='cpu',help='Coverage MLP device, default cpu.')
+        if name != 'evaluate':
+            cmd.add_argument('--encoder-device',default='cpu',help='Frozen encoder device (ignored with --query-cache).')
+            cmd.add_argument('--local-files-only',action='store_true',help='Never download encoder files.')
+        if name.startswith('encode-'):
+            cmd.add_argument('--batch-size',type=int,default=128)
+        if name=='encode-chunks':
+            cmd.add_argument('--dataset',default='custom')
+        if name in {'calibrate','retain'}:
+            group=cmd.add_mutually_exclusive_group(required=True)
+            group.add_argument('--config',type=Path,help='Version-2 neural dataset config; relative model path.')
+            group.add_argument('--model',type=Path,help='Pure-vector neural .pt checkpoint (not a pickle scorer).')
+        if name=='calibrate':
+            cmd.add_argument('--split-manifest',type=Path,required=True,help='Calibration split, SHA-256, count, ordered question IDs.')
+            cmd.add_argument('--budget',type=int,choices=[3],default=3)
+        if name=='retain':
+            cmd.add_argument('--lock',type=Path,help='Cal-only BAOS lock; otherwise use the config point.')
+        if name=='train':
+            for flag,type_,default in [('epochs',int,20),('batch-size',int,32),('lr',float,.001),
+                                      ('weight-decay',float,.0001),('seed',int,42),('patience',int,0)]:
+                cmd.add_argument('--'+flag,type=type_,default=default)
+            cmd.add_argument('--oracle-update',choices=['round','sequential'],default='round',help='Training only; validation/inference remain round-entry.')
+            cmd.add_argument('--orth-lambda',type=float,default=0.,help='Disjoint-gold cosine penalty; stable recipe: sequential + 0.02.')
     return p
 
 
-def main():
-    p = parser()
-    args = p.parse_args()
+def main(argv=None):
+    p=parser(); args=p.parse_args(argv)
     try:
         args.func(args)
-    except (ValueError, KeyError, OSError, ImportError) as error:
-        p.exit(2, f"CEBRA error: {error}\n")
+    except (ValueError,KeyError,OSError,ImportError) as error:
+        p.exit(2,f'CEBRA error: {error}\n')
 
 
-if __name__ == "__main__":
+if __name__=='__main__':
     main()

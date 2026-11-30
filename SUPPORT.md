@@ -1,5 +1,5 @@
 # CEBRA support
 
-Use [GitHub Issues](https://github.com/World-controller/CEBRA/issues) for reproducible bugs and questions. Include the commit, command, environment versions and a small non-sensitive input. Search existing issues first.
+During anonymous review, use the submission's anonymous discussion channel. Include a minimal reproduction, command, environment versions and non-sensitive synthetic input. A public issue tracker can be linked after anonymous review.
 
-Do not post keys, private data, full workspace archives or private deployment information. This is a research project with no guaranteed response time or commercial support arrangement.
+Do not post credentials, private data, full workspace archives or deployment information. This research artifact does not offer a guaranteed response time or commercial support arrangement.
