@@ -9,7 +9,7 @@ CEBRA constructs compact reader contexts over **fixed multi-hop retrieval trajec
 - **BAOS:** one dataset-level retention threshold selected from 103 values on a held-out calibration split; no forced per-round retention.
 - **Fixed pipeline:** candidate retrieval, upstream query updates and the reader are not changed by CEBRA.
 
-![CEBRA trajectory-aware CAES and calibrated retention](assets/cebra-neural.svg)
+[![CEBRA paper framework](assets/framework.png)](assets/framework.pdf)
 
 ## Quick start: synthetic CPU smoke
 

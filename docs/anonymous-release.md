@@ -4,7 +4,7 @@ Run `python tools/export_anonymous.py --output dist/CEBRA-anonymous.zip` and sub
 
 Included: current public CLI and neural model, threshold-only BAOS, training/vector preparation, two converted coverage checkpoints, three dataset configurations, documentation, tests, fictional smoke fixtures, and attributed upstream reference sources.
 
-Excluded: `.git`, environments, bytecode, pytest caches, experiment outputs, implementation/review notes, private datasets, raw research checkpoints, old logistic-regression `.pkl` artifacts and old paper framework images. The current architecture is illustrated by `assets/cebra-neural.svg`.
+Excluded: `.git`, environments, bytecode, pytest caches, experiment outputs, implementation/review notes, private datasets, raw research checkpoints, old logistic-regression `.pkl` artifacts and the earlier `framework-1` images. The paper framework is shown in [the PNG preview](../assets/framework.png), with [the original vector PDF](../assets/framework.pdf) included.
 
 The local repository's remote URL and commit history are **not rewritten**. They can contain identifying metadata, so a working checkout is not itself an anonymous distribution. Do not use a raw directory zip or include a `.git` folder. The public README/support instructions do not require a personally identifying repository URL.
 

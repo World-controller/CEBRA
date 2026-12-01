@@ -31,7 +31,7 @@ def test_readme_current_model_and_policy():
     assert text.startswith('# CEBRA\n')
     assert 'State-Aware Chunk Reduction for Efficient Context Construction in Multi-Hop RAG' in text
     for expected in ['synthetic smoke example','Built with Meta Llama 3.','5382','384','2,214,912',
-                     'F_strict','F_recall','orthogonality `λ=0.002`','assets/cebra-neural.svg']:
+                     'F_strict','F_recall','orthogonality `λ=0.002`','assets/framework.png']:
         assert expected in text
     assert 'class-balanced logistic-regression scorer' not in text
     assert 'github.com/' not in text.split('## Quick start')[1].split('## Paper architecture')[0]

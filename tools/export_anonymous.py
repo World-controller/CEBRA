@@ -23,7 +23,8 @@ def public_files(root=ROOT):
         files.append(root/name)
     for pattern in ['requirements*.txt','docs/*.md','configs/*.json','models/*.pt','models/*.pt.meta.json',
                     'models/README.md','src/**/*.py','tests/*.py','tools/*.py','examples/smoke/*.md',
-                    'examples/smoke/*.json','examples/smoke/*.jsonl','assets/cebra-neural.svg']:
+                    'examples/smoke/*.json','examples/smoke/*.jsonl','assets/cebra-neural.svg',
+                    'assets/framework.png','assets/framework.pdf']:
         files.extend(root.glob(pattern))
     files=sorted(set(files))
     if any(not p.is_file() or p.is_symlink() for p in files):
