@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="460" viewBox="0 0 1240 460" role="img" aria-labelledby="title desc">
-  <title id="title">Pure-vector neural CAES and threshold-only BAOS</title>
-  <desc id="desc">Frozen BGE-base query and subquery vectors combine with offline chunk vectors in a 5378-dimensional interaction vector. A two-layer MLP predicts 384 coverage coordinates. Uniform residual gains use round-entry MaxPool state and a repeated-ID mask. BAOS selects one of 103 pure thresholds through three feasible tiers.</desc>
+  <title id="title">Trajectory-aware neural CAES and threshold-only BAOS</title>
+  <desc id="desc">Frozen BGE-base query, subquery and offline chunk vectors create a 5378-dimensional geometric interaction vector. Four online trajectory scalars extend the input to 5382 dimensions. A two-layer MLP predicts 384 coverage coordinates. Uniform residual gains use round-entry MaxPool state and a repeated-ID mask. BAOS selects one of 103 thresholds through three feasible tiers.</desc>
   <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#456075"/></marker></defs>
   <rect width="1240" height="460" rx="16" fill="#f7f9fc"/>
   <g font-family="Arial,Helvetica,sans-serif" fill="#17364d">
-    <text x="36" y="42" font-size="23" font-weight="bold">CEBRA  ·  pure-vector evidence scoring and calibrated retention</text>
+    <text x="36" y="42" font-size="23" font-weight="bold">CEBRA  ·  trajectory-aware evidence scoring and calibrated retention</text>
     <rect x="35" y="80" width="225" height="155" rx="10" fill="#e4eef8" stroke="#638aaf"/>
     <text x="55" y="111" font-size="18" font-weight="bold">Frozen BGE-base</text>
     <text x="55" y="141" font-size="16">query + subquery: prefix</text>
@@ -12,12 +12,12 @@
     <text x="55" y="203" font-size="16">chunk: FP16 offline lookup</text>
     <rect x="305" y="80" width="220" height="155" rx="10" fill="#e4eef8" stroke="#638aaf"/>
     <text x="325" y="111" font-size="18" font-weight="bold">Geometric interactions</text>
-    <text x="325" y="145" font-size="16">7d + 2 = 5378 inputs</text>
+    <text x="325" y="145" font-size="16">7d + 2 = 5378 geometry</text>
     <text x="325" y="177" font-size="16">sqrt(d)-scaled products</text>
-    <text x="325" y="206" font-size="16">No label / lexical features</text>
+    <text x="325" y="206" font-size="16">+ 4 online trajectory scalars</text>
     <rect x="570" y="80" width="255" height="155" rx="10" fill="#e1f0ea" stroke="#519b83"/>
     <text x="590" y="111" font-size="18" font-weight="bold">Coverage MLP</text>
-    <text x="590" y="145" font-size="17">5378 → 384 → 384</text>
+    <text x="590" y="145" font-size="17">5382 → 384 → 384</text>
     <text x="590" y="177" font-size="16">ReLU → sigmoid coverage p</text>
     <text x="590" y="206" font-size="16">Uniform weights: 1 / 384</text>
     <rect x="870" y="80" width="330" height="155" rx="10" fill="#e1f0ea" stroke="#519b83"/>
@@ -30,7 +30,7 @@
     <text x="450" y="373" font-size="17">F_strict → F_recall → H · closest average K</text>
     <text x="450" y="401" font-size="16">Keep iff score ≥ threshold · no minimum retention</text>
     <text x="35" y="323" font-size="16">Oracle training: unweighted MSE</text>
-    <text x="35" y="352" font-size="16">Optional: sequential + orth 0.02</text>
+    <text x="35" y="352" font-size="16">2Wiki transfer: orth 0.002</text>
     <text x="35" y="392" font-size="15">Question-level 90/10 validation</text>
     <text x="955" y="334" font-size="17" font-weight="bold">Retained context</text>
     <text x="955" y="365" font-size="16">Round-end state update</text>

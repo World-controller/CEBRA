@@ -1,4 +1,4 @@
-# Python 3.11 pure-vector core. Select a CPU/CUDA PyTorch wheel for your host.
+# Python 3.11 trajectory-aware CAES core. Select a CPU/CUDA PyTorch wheel for your host.
 numpy==1.26.4
 torch>=2.2,<3
 transformers==4.47.1

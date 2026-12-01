@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F
 
 from cebra_data import question_id, question_text, subquery, occurrences, gamma, delta, write_json
-from cebra_neural import NeuralCAES, save_checkpoint, load_checkpoint
+from cebra_neural import NeuralCAES, structural_features, save_checkpoint, load_checkpoint
 from cebra_vectors import BGE_PREFIX, EMBED_DIM
 
 
@@ -53,7 +53,7 @@ def split_ids(ids, seed=42):
 
 
 def training_spec(sample):
-    """Gold is supervision only; no model input depends on labels/info/rank."""
+    """Gold is supervision only; structural inputs use the observable trajectory."""
     entries = occurrences(sample)
     ids = [str(doc["id"]) for _, _, doc in entries]
     gold = {str(key) for key in sample["oracle"]}
@@ -91,6 +91,7 @@ def training_spec(sample):
     return {"question_id": question_id(sample), "query":question_text(sample),
             "subqueries":[subquery(sample,t) for t,_,_ in entries], "ids":ids,
             "states":states, "rounds":rounds, "duplicates":duplicates,
+            "scalars":structural_features(sample).tolist(),
             "gold_positions":[i for key,i in first.items() if gamma(key,gold)],
             "seq_targets":targets,"seq_duplicates":seq_duplicates,
             "seq_positive_indices":positives,"seq_orth_pairs":pairs}
@@ -111,6 +112,7 @@ def make_batch(records, indices, vectors, store, device="cpu"):
     maxdocs = max(1,max((len(r) for s in specs for r in s['rounds']),default=0))
     ec = np.zeros((len(specs),width,EMBED_DIM),np.float32)
     esub = np.zeros_like(ec)
+    scalars = np.zeros((len(specs),width,4),np.float32)
     states = np.zeros((len(specs),4,width),bool)
     candidates = np.zeros((len(specs),4,maxdocs),np.int64)
     targets = np.zeros_like(candidates,np.float32)
@@ -119,6 +121,7 @@ def make_batch(records, indices, vectors, store, device="cpu"):
     for b,spec in enumerate(specs):
         n = len(spec['ids'])
         ec[b,:n] = store.lookup(spec['ids'])
+        scalars[b,:n] = np.asarray(spec['scalars'],np.float32).reshape(-1,4)
         if n:
             esub[b,:n] = np.stack([vectors[text] for text in spec['subqueries']])
         for t,entries in enumerate(spec['rounds']):
@@ -127,7 +130,7 @@ def make_batch(records, indices, vectors, store, device="cpu"):
                 candidates[b,t,j],targets[b,t,j],valid[b,t,j] = idx,target,True
                 duplicates[b,t,j] = spec['duplicates'][t][j]
     eq = np.stack([vectors[s['query']] for s in specs])
-    arrays = [torch.from_numpy(x).to(device) for x in (eq,ec,states,candidates,targets,valid,esub,duplicates)]
+    arrays = [torch.from_numpy(x).to(device) for x in (eq,ec,states,candidates,targets,valid,esub,duplicates,scalars)]
     return specs,arrays
 
 
@@ -154,8 +157,8 @@ def sequence_gains(p,w,specs):
 
 
 def forward_batch(model,arrays,specs,oracle_update="round"):
-    eq,ec,states,candidates,targets,valid,esub,duplicates = arrays
-    p,w = model.representations(eq,ec,esub)
+    eq,ec,states,candidates,targets,valid,esub,duplicates,scalars = arrays
+    p,w = model.representations(eq,ec,esub,scalars)
     if oracle_update == "sequential":
         pred,target = sequence_gains(p,w,specs)
         return pred,target,p,w

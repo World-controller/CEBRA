@@ -179,7 +179,7 @@ def test_public_cli_rejects_removed_or_nonprotocol_options(extra):
 
 
 class PureRuntime:
-    """Tiny pure-vector scorer with max state and cross-round ID masking."""
+    """Tiny neural scorer with max state and cross-round ID masking."""
     caes_type = "neural_submodular"
 
     def __init__(self):

@@ -71,17 +71,19 @@ def test_cli_cpu_end_to_end_round_train_calibrate_retain_evaluate(assets):
     assert (tmp/'retained.jsonl').read_bytes()==before
 
 
-@pytest.mark.parametrize('dataset,threshold',[('hotpotqa',.0005),('2wiki',.001),('musique',.001)])
+@pytest.mark.parametrize('dataset,threshold',[('hotpotqa',.1),('2wiki',.0005),('musique',.01)])
 def test_bundled_neural_config_and_real_weights(dataset,threshold):
     config=json.loads((ROOT/f'configs/{dataset}.json').read_text())
     path=ROOT/'configs'/config['model']
     assert config['model_sha256']==sha256(path)
     model,checkpoint=load_checkpoint(path)
     assert checkpoint['model_config']['uniform_weights']
-    assert checkpoint['model_config']['input_dim']==5378
+    assert checkpoint['model_config']['input_dim']==5382
     assert config['operating_point']=={'threshold':threshold,'tier':'F_strict'}
     assert config['calibration_metrics']['duplicate_ratio']==0
-    assert checkpoint['training']['orth_lambda']==(0. if dataset=='hotpotqa' else .02)
+    expected_source='2wiki_train_14576' if dataset in {'hotpotqa','musique'} else 'hotpotqa_train_4811'
+    assert checkpoint['training']['source']==expected_source
+    assert checkpoint['training']['orth_lambda']==(.002 if dataset=='2wiki' else 0.)
 
 
 @pytest.mark.parametrize('case',['wrong-split','wrong-ids','wrong-count','overlap','wrong-hash'])
@@ -126,7 +128,25 @@ def test_metric_empty_questions_compound_ids_and_raw_duplicates():
           {'query':'empty','oracle':['g1'],'0':{'docs':[]}}]
     m=retrieval_metrics(rows)
     assert m=={'samples':2,'recall':.5,'full_cov':.5,'final_context_k':.5,'raw_kept_count':1.,
-               'words':1.5,'duplicate_ratio':.5,'empty_final_context_count':1}
+               'words':1.5,'mean_words':1.5,'mean_chars':7.5,'aic_all':None,'aic_span':None,
+               'span_samples':None,'yesno_samples':None,
+               'duplicate_ratio':.5,'empty_final_context_count':1}
+
+
+def test_answer_in_context_uses_title_text_and_keeps_empty_questions():
+    rows=[{'answer':'The Red-Planet','oracle':['a'],
+           '0':{'docs':[{'id':'a','title':'Red','text':'planet mission','keep_for_qa':True}]}},
+          {'answer':'YES','oracle':['b'],
+           '0':{'docs':[{'id':'b','text':'Yes, it is.','keep_for_qa':True}]}},
+          {'answer':'missing','oracle':['c'],'0':{'docs':[]}}]
+    metrics=retrieval_metrics(rows)
+    assert metrics['samples']==3 and metrics['empty_final_context_count']==1
+    assert metrics['recall']==pytest.approx(2/3)
+    assert metrics['aic_all']==pytest.approx(2/3)
+    assert metrics['aic_span']==.5
+    assert metrics['span_samples']==2 and metrics['yesno_samples']==1
+    assert metrics['words']==pytest.approx(2)
+    assert metrics['mean_chars']==pytest.approx((18+11)/3)
 
 
 def test_argument_defaults_and_stable_mode():

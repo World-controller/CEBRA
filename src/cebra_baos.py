@@ -132,7 +132,7 @@ def replay_sample_calibrated(sample: dict, *, model: Any, threshold: float) -> d
     from cebra_data import CONTINUE_TAG, TERMINATE_TAG
     threshold = validate_threshold(threshold)
     if getattr(model, "caes_type", None) != "neural_submodular":
-        raise ValueError("Public BAOS requires the pure-vector neural CAES runtime.")
+        raise ValueError("Public BAOS requires the trajectory-aware neural CAES runtime.")
     prepared, state = model.prepare_question(sample), model.initial_state()
     for index in range(4):
         key = str(index)

@@ -9,6 +9,8 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import re
+import string
 
 import numpy as np
 
@@ -175,7 +177,12 @@ def prompt_signature(sample):
 
 def retrieval_metrics(rows):
     recalls, sizes, raw_counts, words, full = [], [], [], [], []
+    chars, aic, span = [], [], []
+    answers_available = all("answer" in sample for sample in rows)
     duplicates, empty = 0, 0
+    def normalize(text):
+        text = "".join(" " if ch in string.punctuation else ch for ch in text.lower())
+        return re.sub(r"\s+", " ", re.sub(r"\b(a|an|the)\b", " ", text)).strip()
     for sample in rows:
         chunks, raw, dup = extract_final_chunks(sample)
         gold = {str(x) for x in sample.get("oracle_ids", sample.get("oracle", []))}
@@ -184,11 +191,24 @@ def retrieval_metrics(rows):
         full.append(bool(gold) and value == 1.0)
         sizes.append(len(chunks))
         raw_counts.append(raw)
-        words.append(sum(len(str(doc.get("text", "")).split()) for doc in chunks))
+        text = " ".join(" ".join(str(doc.get(field, "")) for field in ("title", "text")
+                                 if doc.get(field, "")) for doc in chunks)
+        words.append(len(text.split()))
+        chars.append(len(text))
+        answer = normalize(str(sample.get("answer", "")))
+        hit = int(bool(answer and answer in normalize(text)))
+        aic.append(hit)
+        if answer not in {"yes", "no"}:
+            span.append(hit)
         duplicates += dup
         empty += not chunks
     mean = lambda x: float(np.mean(x)) if x else 0.0
     return {"samples": len(rows), "recall": mean(recalls), "full_cov": mean(full),
             "final_context_k": mean(sizes), "raw_kept_count": mean(raw_counts),
-            "words": mean(words), "duplicate_ratio": duplicates / max(sum(raw_counts), 1),
+            "words": mean(words), "mean_words": mean(words), "mean_chars": mean(chars),
+            "aic_all": mean(aic) if answers_available else None,
+            "aic_span": mean(span) if answers_available and span else None,
+            "span_samples": len(span) if answers_available else None,
+            "yesno_samples": len(rows)-len(span) if answers_available else None,
+            "duplicate_ratio": duplicates / max(sum(raw_counts), 1),
             "empty_final_context_count": int(empty)}

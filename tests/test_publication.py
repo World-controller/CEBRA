@@ -30,11 +30,11 @@ def test_readme_current_model_and_policy():
     text=(ROOT/'README.md').read_text()
     assert text.startswith('# CEBRA\n')
     assert 'State-Aware Chunk Reduction for Efficient Context Construction in Multi-Hop RAG' in text
-    for expected in ['synthetic smoke example','Built with Meta Llama 3.','5378','384','2,213,376',
-                     'F_strict','F_recall','--orth-lambda 0.02','assets/cebra-neural.svg']:
+    for expected in ['synthetic smoke example','Built with Meta Llama 3.','5382','384','2,214,912',
+                     'F_strict','F_recall','orthogonality `λ=0.002`','assets/cebra-neural.svg']:
         assert expected in text
     assert 'class-balanced logistic-regression scorer' not in text
-    assert 'github.com/' not in text.split('## Quick start')[1].split('## The pure-vector model')[0]
+    assert 'github.com/' not in text.split('## Quick start')[1].split('## Paper architecture')[0]
     assert not (ROOT/'FULL_WORKSPACE_SNAPSHOT.md').exists()
 
 
@@ -93,6 +93,6 @@ def test_export_excludes_history_caches_old_models_and_private_outputs(tmp_path)
         for name in z.namelist():
             assert not any(part in name.split('/') for part in ['.git','.venv','__pycache__','outputs','refine-logs','implement-stage'])
             assert not name.endswith('.pkl') and 'framework-1' not in name
-        assert 'CEBRA/models/caes-2wiki-pure.pt' in z.namelist()
-        assert 'CEBRA/models/caes-hotpotqa-pure.pt' in z.namelist()
+        assert 'CEBRA/models/caes-2wiki-trajectory.pt' in z.namelist()
+        assert 'CEBRA/models/caes-hotpotqa-trajectory.pt' in z.namelist()
         assert all(i.date_time==(2026,1,1,0,0,0) for i in z.infolist())

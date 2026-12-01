@@ -47,7 +47,9 @@ def test_oracle_round_snapshot_vs_sequence_and_disjoint_gold_pairs():
     assert spec['gold_positions']==[0,1,2]
     edited=deepcopy(row())
     for doc in edited['0']['docs']:
-        doc.update(label='<FINISH>',info='changed',rank=100,text='changed')
+        if doc.get('label')!='<TERMINATE>':
+            doc['label']='<FINISH>'
+        doc.update(info='changed',rank=100)
     assert training_spec(edited)==spec
 
 

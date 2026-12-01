@@ -2,32 +2,37 @@
   "schema_version": 2,
   "dataset": "2wiki",
   "caes_type": "neural_submodular",
-  "model": "../models/caes-hotpotqa-pure.pt",
-  "model_sha256": "11a4e04f9a19529d3632b7b8a6f6677dd626676efcdf6e0412619751d5be8623",
+  "model": "../models/caes-hotpotqa-trajectory.pt",
+  "model_sha256": "08e024b3eec7721a46d6284bd384d5df39721916eb500cdae79a718ffb94fe2e",
   "baos_protocol": "pure_threshold_v1",
   "operating_point": {
-    "threshold": 0.001,
+    "threshold": 0.0005,
     "tier": "F_strict"
   },
-  "calibration_metrics": {
-    "samples": 1000,
-    "recall": 0.9245,
-    "final_context_k": 2.384,
-    "raw_kept_count": 2.384,
-    "duplicate_ratio": 0.0,
-    "empty_final_context_count": 11
-  },
-  "budget_only_metrics": {
-    "samples": 1000,
-    "recall": 0.9315,
-    "final_context_k": 2.372,
-    "raw_kept_count": 2.372,
-    "duplicate_ratio": 0.0,
-    "empty_final_context_count": 11
-  },
-  "budget_reference": 3,
-  "K_ref": 2.372,
   "calibration_samples": 1000,
-  "max_recall_drop": 0.01,
-  "source": "Cal-only selection using all 103 zero-minimum points; unchanged locked neural coverage tensors."
+  "calibration_metrics": {
+    "recall": 0.931,
+    "aic_all": 0.857,
+    "aic_span": 0.877466251298027,
+    "final_context_k": 2.193,
+    "mean_words": 268.795,
+    "mean_chars": 1632.967,
+    "empty_final_context_count": 11,
+    "duplicate_ratio": 0.0
+  },
+  "budget_reference": {
+    "budget": 3,
+    "recall": 0.9315,
+    "aic_all": 0.858,
+    "aic_span": 0.8785046728971962,
+    "final_context_k": 2.372,
+    "mean_words": 299.708,
+    "mean_chars": 1819.181,
+    "empty_final_context_count": 11
+  },
+  "selection": {
+    "recall_tolerance": 0.01,
+    "tier": "F_strict",
+    "test_data_used_for_selection": false
+  }
 }

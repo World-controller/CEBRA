@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Public pure-vector CAES + threshold-only BAOS command line interface."""
+"""Paper CAES with geometric/trajectory inputs and threshold-only BAOS."""
 from __future__ import annotations
 
 import argparse
@@ -30,7 +30,7 @@ def resolve_model(args):
     config = read_json(args.config) if getattr(args,'config',None) else None
     if config:
         if config.get('schema_version') != 2 or config.get('caes_type') != 'neural_submodular':
-            raise ValueError('A version-2 pure-vector neural dataset configuration is required.')
+            raise ValueError('A version-2 trajectory-aware neural dataset configuration is required.')
         path = (args.config.parent / config['model']).resolve()
         if config.get('model_sha256') != sha256(path):
             raise ValueError('Configuration/model checksum mismatch.')
@@ -190,7 +190,7 @@ def encode_queries(args):
 
 
 def parser():
-    p=argparse.ArgumentParser(description='CEBRA: pure-vector neural CAES and 103-point pure-threshold BAOS.',allow_abbrev=False)
+    p=argparse.ArgumentParser(description='CEBRA: trajectory-aware neural CAES and 103-point threshold-only BAOS.',allow_abbrev=False)
     sub=p.add_subparsers(dest='command',required=True)
     for name,function,help_text in [
         ('train',train,'Train the frozen-vector coverage MLP with question-disjoint 90/10 validation.'),
@@ -218,7 +218,7 @@ def parser():
         if name in {'calibrate','retain'}:
             group=cmd.add_mutually_exclusive_group(required=True)
             group.add_argument('--config',type=Path,help='Version-2 neural dataset config; relative model path.')
-            group.add_argument('--model',type=Path,help='Pure-vector neural .pt checkpoint (not a pickle scorer).')
+            group.add_argument('--model',type=Path,help='Trajectory-aware 5382-input neural .pt checkpoint.')
         if name=='calibrate':
             cmd.add_argument('--split-manifest',type=Path,required=True,help='Calibration split, SHA-256, count, ordered question IDs.')
             cmd.add_argument('--budget',type=int,choices=[3],default=3)
@@ -229,7 +229,7 @@ def parser():
                                       ('weight-decay',float,.0001),('seed',int,42),('patience',int,0)]:
                 cmd.add_argument('--'+flag,type=type_,default=default)
             cmd.add_argument('--oracle-update',choices=['round','sequential'],default='round',help='Training only; validation/inference remain round-entry.')
-            cmd.add_argument('--orth-lambda',type=float,default=0.,help='Disjoint-gold cosine penalty; stable recipe: sequential + 0.02.')
+            cmd.add_argument('--orth-lambda',type=float,default=0.,help='Disjoint-gold cosine penalty; paper Hotpot-trained transfer model: 0.002.')
     return p
 
 

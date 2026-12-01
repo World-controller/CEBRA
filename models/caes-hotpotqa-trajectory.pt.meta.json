@@ -1,0 +1,64 @@
+{
+  "format": "cebra_trajectory_v1",
+  "model_sha256": "08e024b3eec7721a46d6284bd384d5df39721916eb500cdae79a718ffb94fe2e",
+  "source_checkpoint_sha256": "ac2cf9cda0e59efddc266943c765286aab09a21573733f54623faaaeca6be34c",
+  "model_config": {
+    "encoder_name": "BAAI/bge-base-en-v1.5",
+    "encoder_revision": "a5beb1e3e68b9ab74eb54cfd186867f64f240e1a",
+    "embed_dim": 768,
+    "hidden_dim": 384,
+    "input_dim": 5382,
+    "query_prefix": "Represent this sentence for searching relevant passages: ",
+    "max_length": 512,
+    "feature_mode": "q_subq_struct",
+    "scalar_names": [
+      "round_norm",
+      "inv_round_rank",
+      "inv_global_pos",
+      "log_words"
+    ],
+    "feature_order": [
+      "query",
+      "chunk",
+      "subquery",
+      "sqrt_query_chunk",
+      "abs_query_chunk",
+      "sqrt_subquery_chunk",
+      "abs_subquery_chunk",
+      "cosine_query_chunk",
+      "cosine_subquery_chunk",
+      "round_norm",
+      "inv_round_rank",
+      "inv_global_pos",
+      "log_words"
+    ],
+    "uniform_weights": true
+  },
+  "training": {
+    "source": "hotpotqa_train_4811",
+    "source_checkpoint_id": "T_hp_round_orth002",
+    "source_questions": 4811,
+    "train_questions": 4329,
+    "val_questions": 482,
+    "seed": 42,
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "batch_size": 32,
+    "epochs": 20,
+    "oracle_update": "round",
+    "orth_lambda": 0.002,
+    "encoder_frozen": true,
+    "validation_oracle_update": "round",
+    "selection_metric": "val_mse",
+    "best_epoch": 7
+  },
+  "metrics": {
+    "val_mse": 0.0034497566037513363
+  },
+  "source_feature_order": [
+    "query",
+    "subquery",
+    "chunk"
+  ],
+  "conversion": "first-layer query/sub-query/chunk columns permuted to paper query/chunk/sub-query order; represented function preserved; inactive mapping and raw split IDs omitted"
+}

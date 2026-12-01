@@ -16,23 +16,25 @@ def vectors(seed=1, n=7):
     q = F.normalize(torch.randn(EMBED_DIM, generator=rng), dim=-1)
     c = F.normalize(torch.randn(n, EMBED_DIM, generator=rng), dim=-1)
     sub = F.normalize(torch.randn(n, EMBED_DIM, generator=rng), dim=-1)
-    return q, c, sub
+    return q, c, sub, torch.zeros((n, 4), dtype=torch.float32)
 
 
 def test_exact_geometry_and_parameter_count():
-    q, c, sub = vectors()
+    q, c, sub, scalars = vectors()
     x = geometric_inputs(q, c, sub)
     expanded = q.expand_as(c)
-    expected = torch.cat([expanded, sub, c, math.sqrt(768) * expanded * c,
+    expected = torch.cat([expanded, c, sub, math.sqrt(768) * expanded * c,
                           (expanded-c).abs(), math.sqrt(768)*sub*c, (sub-c).abs(),
                           F.cosine_similarity(expanded,c).unsqueeze(-1),
                           F.cosine_similarity(sub,c).unsqueeze(-1)], -1)
     assert x.shape == (7, 5378) and torch.equal(x, expected)
     model = NeuralCAES()
-    assert sum(p.numel() for p in model.parameters()) == 2_213_376
-    assert sum(p.numel() for p in model.parameters() if p.requires_grad) == 2_213_376
+    assert MODEL_CONFIG['input_dim'] == 5382
+    assert model.coverage_mlp[0].in_features == 5382
+    assert sum(p.numel() for p in model.parameters()) == 2_214_912
+    assert sum(p.numel() for p in model.parameters() if p.requires_grad) == 2_214_912
     assert not any("question_weights" in name for name, _ in model.named_parameters())
-    p, w = model.representations(q,c,sub)
+    p, w = model.representations(q,c,sub,scalars)
     assert torch.equal(w, torch.full((384,),1/384))
     assert ((p >= 0) & (p <= 1)).all()
 
@@ -79,7 +81,7 @@ def test_wrong_model_contract_rejected(tmp_path):
     value = torch.load(path,weights_only=True)
     value['model_config']['uniform_weights'] = False
     torch.save(value,path)
-    with pytest.raises(ValueError,match="pure-vector"):
+    with pytest.raises(ValueError,match="trajectory-aware"):
         load_checkpoint(path)
 
 
@@ -104,6 +106,23 @@ def sample():
             "1":{"query":"", "docs":[{"id":"a"},{"id":"c"}]}}
 
 
+def test_exact_online_trajectory_scalars():
+    from cebra_neural import structural_features, SCALAR_NAMES
+    row={"query":"q", "0":{"docs":[
+        {"id":"a","title":"A","text":"one two"},
+        {"id":"b","text":"three"},
+        {"id":"a","text":"four five six"},
+        {"id":"stop","label":"<TERMINATE>","text":"ignored words"}]},
+        "1":{"docs":[{"id":"c","text":"seven eight"}]}}
+    values=structural_features(row)
+    assert SCALAR_NAMES==['round_norm','inv_round_rank','inv_global_pos','log_words']
+    assert np.allclose(values,[[0.,1.,1.,math.log1p(3)/6],
+                               [0.,.5,.5,math.log1p(1)/6],
+                               [0.,1/3,1.,math.log1p(3)/6],
+                               [0.,0.,0.,0.],
+                               [.25,1.,1/3,math.log1p(2)/6]])
+
+
 def test_instance_mask_persists_with_changed_subquery_and_state():
     runtime = NeuralCAESRuntime(NeuralCAES(),Store(),Encoder())
     prepared = runtime.prepare_question(sample())
@@ -115,7 +134,7 @@ def test_instance_mask_persists_with_changed_subquery_and_state():
     assert (state.m >= 0).all()
 
 
-def test_no_oracle_label_rank_text_inputs_and_query_prefix():
+def test_no_oracle_or_upstream_metadata_inputs_and_query_prefix():
     encoder = Encoder()
     runtime = NeuralCAESRuntime(NeuralCAES(),Store(),encoder,cache_size=0)
     row = sample()
@@ -123,7 +142,7 @@ def test_no_oracle_label_rank_text_inputs_and_query_prefix():
     row['oracle']=['wrong']
     for t in ['0','1']:
         for doc in row[t]['docs']:
-            doc.update(label="<TERMINATE>",info="unrelated",text="altered",title="altered",rank=999)
+            doc.update(label="<CONTINUE>",info="unrelated",rank=999)
     b = runtime.prepare_question(row)
     assert torch.equal(a[0],b[0])
     assert all(torch.equal(a[1][key],b[1][key]) for key in a[1])
